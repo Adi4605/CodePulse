@@ -51,12 +51,44 @@ const DEFAULT_PROVIDERS = {
   openai: {
     label: 'OpenAI',
     default_model: 'gpt-4o-mini',
-    allowed_models: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini'],
+    allowed_models: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini', 'o3-mini'],
+  },
+  anthropic: {
+    label: 'Anthropic (Claude)',
+    default_model: 'claude-sonnet-4-5',
+    allowed_models: ['claude-sonnet-4-5', 'claude-3-5-haiku-latest', 'claude-3-7-sonnet-latest'],
+  },
+  openrouter: {
+    label: 'OpenRouter (Multi-Model)',
+    default_model: 'openai/gpt-4o-mini',
+    allowed_models: [
+      'openai/gpt-4o-mini',
+      'anthropic/claude-3.5-sonnet',
+      'google/gemini-2.5-flash',
+      'meta-llama/llama-3.3-70b-instruct:free',
+      'deepseek/deepseek-chat-v3-0324:free',
+    ],
   },
   groq: {
     label: 'Groq Cloud',
     default_model: 'llama-3.3-70b-versatile',
-    allowed_models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'mixtral-8x7b-32768'],
+    allowed_models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'deepseek-r1-distill-llama-70b'],
+  },
+  deepseek: {
+    label: 'DeepSeek',
+    default_model: 'deepseek-chat',
+    allowed_models: ['deepseek-chat', 'deepseek-reasoner'],
+  },
+  mistral: {
+    label: 'Mistral AI',
+    default_model: 'mistral-small-latest',
+    allowed_models: ['mistral-small-latest', 'mistral-large-latest', 'codestral-latest'],
+  },
+  custom: {
+    label: 'Custom (OpenAI-Compatible)',
+    default_model: 'gpt-4o-mini',
+    allowed_models: ['gpt-4o-mini'],
+    requires_base_url: true,
   },
 };
 
@@ -64,16 +96,16 @@ function loadInitialByok() {
   try {
     const localRaw = window.localStorage.getItem(BYOK_LOCAL_KEY);
     if (localRaw) {
-      return { ...JSON.parse(localRaw), remember: true };
+      return { customBaseUrl: '', ...JSON.parse(localRaw), remember: true };
     }
     const sessRaw = window.sessionStorage.getItem(BYOK_SESSION_KEY);
     if (sessRaw) {
-      return { ...JSON.parse(sessRaw), remember: false };
+      return { customBaseUrl: '', ...JSON.parse(sessRaw), remember: false };
     }
   } catch {
     // ignore storage errors
   }
-  return { provider: 'gemini', model: 'gemini-2.5-flash', apiKey: '', remember: false };
+  return { provider: 'gemini', model: 'gemini-2.5-flash', apiKey: '', customBaseUrl: '', remember: false };
 }
 
 function saveByok(cfg) {
@@ -82,6 +114,7 @@ function saveByok(cfg) {
       provider: cfg.provider,
       model: cfg.model,
       apiKey: cfg.apiKey,
+      customBaseUrl: cfg.customBaseUrl || '',
     });
     if (cfg.remember) {
       window.localStorage.setItem(BYOK_LOCAL_KEY, payload);
@@ -121,6 +154,7 @@ export default function MockInterviewStudio() {
 
   const [providers, setProviders] = useState(DEFAULT_PROVIDERS);
   const [byok, setByok] = useState(loadInitialByok);
+  const [customModelMode, setCustomModelMode] = useState(false);
   const [showKeyGuide, setShowKeyGuide] = useState(false);
   const [keyStatus, setKeyStatus] = useState(''); // '' | 'ok' | 'error'
   const [testingKey, setTestingKey] = useState(false);
@@ -165,7 +199,7 @@ export default function MockInterviewStudio() {
       saveByok(next);
       return next;
     });
-    if ('apiKey' in patch || 'provider' in patch || 'model' in patch) {
+    if ('apiKey' in patch || 'provider' in patch || 'model' in patch || 'customBaseUrl' in patch) {
       setKeyStatus('');
     }
   };
@@ -268,10 +302,23 @@ export default function MockInterviewStudio() {
       notify('Enter your API key first.', 'warning');
       return;
     }
+    if (!byok.model.trim()) {
+      notify('Enter a model ID first.', 'warning');
+      return;
+    }
+    if (byok.provider === 'custom' && !byok.customBaseUrl?.trim()) {
+      notify('Enter the HTTPS Base URL for your Custom endpoint first.', 'warning');
+      return;
+    }
     setTestingKey(true);
     setKeyStatus('');
     try {
-      await testLlmApiKey(byok.provider, byok.model, byok.apiKey.trim());
+      await testLlmApiKey(
+        byok.provider,
+        byok.model.trim(),
+        byok.apiKey.trim(),
+        byok.provider === 'custom' ? byok.customBaseUrl?.trim() : ''
+      );
       setKeyStatus('ok');
       notify(`Connected cleanly to ${providers[byok.provider]?.label || byok.provider}!`, 'success', 2500);
     } catch (err) {
@@ -369,6 +416,11 @@ export default function MockInterviewStudio() {
       setShowMobileConfig(true);
       return;
     }
+    if (!byok.model.trim() || (byok.provider === 'custom' && !byok.customBaseUrl?.trim())) {
+      notify('Please complete your AI model and endpoint URL first.', 'warning');
+      setShowMobileConfig(true);
+      return;
+    }
     if (!resume?.sanitized_text) {
       notify('Upload or paste your resume first.', 'warning');
       setShowMobileConfig(true);
@@ -379,7 +431,8 @@ export default function MockInterviewStudio() {
       const res = await startMockInterview(
         {
           provider: byok.provider,
-          model: byok.model,
+          model: byok.model.trim(),
+          custom_base_url: byok.provider === 'custom' ? byok.customBaseUrl?.trim() : undefined,
           target_role: targetRole.trim() || 'Software Engineer',
           interview_type: interviewType,
           max_turns: maxTurns,
@@ -422,7 +475,8 @@ export default function MockInterviewStudio() {
       const res = await sendMockInterviewTurn(
         {
           provider: byok.provider,
-          model: byok.model,
+          model: byok.model.trim(),
+          custom_base_url: byok.provider === 'custom' ? byok.customBaseUrl?.trim() : undefined,
           interview_id: activeInterview.id,
           answer: answerText.trim(),
           code_context: attachCodeOpen ? codeSnippet : '',
@@ -456,7 +510,8 @@ export default function MockInterviewStudio() {
       const res = await finishMockInterview(
         {
           provider: byok.provider,
-          model: byok.model,
+          model: byok.model.trim(),
+          custom_base_url: byok.provider === 'custom' ? byok.customBaseUrl?.trim() : undefined,
           interview_id: activeInterview.id,
           ephemeral_session: user ? undefined : activeInterview,
         },
@@ -508,6 +563,12 @@ export default function MockInterviewStudio() {
   };
 
   const currentProviderCfg = providers[byok.provider] || DEFAULT_PROVIDERS.gemini;
+  const presetModels = currentProviderCfg.allowed_models || [];
+  const isCustomModelInput = customModelMode || byok.provider === 'custom' || (Boolean(byok.model) && !presetModels.includes(byok.model));
+  const isByokReady =
+    Boolean(byok.apiKey.trim()) &&
+    Boolean(byok.model.trim()) &&
+    (byok.provider !== 'custom' || Boolean(byok.customBaseUrl?.trim()));
 
   const sidebarContent = (
     <div className="p-4 space-y-4 overflow-y-auto h-full">
@@ -528,11 +589,11 @@ export default function MockInterviewStudio() {
         </div>
 
         {showKeyGuide && (
-          <div className="p-2.5 rounded-lg bg-[#0d1117] border border-[#30363d] text-[11px] text-[#c9d1d9] space-y-1">
-            <p className="font-semibold text-[#3fb950]">Get a free Gemini key in ~30s:</p>
+          <div className="p-2.5 rounded-lg bg-[#0d1117] border border-[#30363d] text-[11px] text-[#c9d1d9] space-y-1.5">
+            <p className="font-semibold text-[#3fb950]">Use any AI key you already own:</p>
             <ol className="list-decimal list-inside space-y-0.5 text-[#8b949e]">
               <li>
-                Open{' '}
+                Free Gemini key:{' '}
                 <a
                   href="https://aistudio.google.com/apikey"
                   target="_blank"
@@ -542,8 +603,8 @@ export default function MockInterviewStudio() {
                   Google AI Studio <ExternalLink size={9} />
                 </a>
               </li>
-              <li>Click &quot;Create API key&quot; &amp; copy it.</li>
-              <li>Paste below. Keys stay only in your browser.</li>
+              <li>Also supports OpenAI, Claude, OpenRouter (200+ models), Groq, DeepSeek, Mistral &amp; Custom HTTPS endpoints.</li>
+              <li>Pick &quot;Custom model ID...&quot; if you want a newer or specialized model name.</li>
             </ol>
           </div>
         )}
@@ -556,6 +617,7 @@ export default function MockInterviewStudio() {
               onChange={(e) => {
                 const nextProv = e.target.value;
                 const defModel = providers[nextProv]?.default_model || 'gemini-2.5-flash';
+                setCustomModelMode(nextProv === 'custom');
                 updateByok({ provider: nextProv, model: defModel });
               }}
               className="w-full bg-[#0d1117] border border-[#30363d] rounded-lg px-2 py-1.5 text-xs text-[#e6edf3] focus:outline-none focus:border-[#58a6ff]"
@@ -566,18 +628,66 @@ export default function MockInterviewStudio() {
             </select>
           </div>
           <div>
-            <label className="text-[10px] text-[#8b949e] block mb-1">Model</label>
-            <select
-              value={byok.model}
-              onChange={(e) => updateByok({ model: e.target.value })}
-              className="w-full bg-[#0d1117] border border-[#30363d] rounded-lg px-2 py-1.5 text-xs text-[#e6edf3] focus:outline-none focus:border-[#58a6ff]"
-            >
-              {(currentProviderCfg.allowed_models || []).map((m) => (
-                <option key={m} value={m}>{m}</option>
-              ))}
-            </select>
+            <div className="flex items-center justify-between mb-1">
+              <label className="text-[10px] text-[#8b949e]">Model</label>
+              {isCustomModelInput && byok.provider !== 'custom' && presetModels.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomModelMode(false);
+                    updateByok({ model: currentProviderCfg.default_model || presetModels[0] });
+                  }}
+                  className="text-[10px] text-[#58a6ff] hover:underline"
+                >
+                  Presets
+                </button>
+              )}
+            </div>
+            {isCustomModelInput ? (
+              <input
+                type="text"
+                value={byok.model}
+                onChange={(e) => updateByok({ model: e.target.value })}
+                placeholder="e.g. gpt-4.1 or provider/model"
+                className="w-full bg-[#0d1117] border border-[#30363d] rounded-lg px-2 py-1.5 text-xs font-mono text-[#e6edf3] focus:outline-none focus:border-[#58a6ff]"
+              />
+            ) : (
+              <select
+                value={byok.model}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === '__custom__') {
+                    setCustomModelMode(true);
+                  } else {
+                    setCustomModelMode(false);
+                    updateByok({ model: val });
+                  }
+                }}
+                className="w-full bg-[#0d1117] border border-[#30363d] rounded-lg px-2 py-1.5 text-xs text-[#e6edf3] focus:outline-none focus:border-[#58a6ff]"
+              >
+                {presetModels.map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+                <option value="__custom__">Custom model ID...</option>
+              </select>
+            )}
           </div>
         </div>
+
+        {(byok.provider === 'custom' || currentProviderCfg.requires_base_url) && (
+          <div>
+            <label className="text-[10px] text-[#8b949e] block mb-1">
+              HTTPS Base URL (OpenAI-compatible)
+            </label>
+            <input
+              type="url"
+              value={byok.customBaseUrl || ''}
+              onChange={(e) => updateByok({ customBaseUrl: e.target.value })}
+              placeholder="https://api.together.xyz/v1"
+              className="w-full bg-[#0d1117] border border-[#30363d] rounded-lg px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-[#58a6ff]"
+            />
+          </div>
+        )}
 
         <div className="flex gap-1.5">
           <input
@@ -988,13 +1098,13 @@ export default function MockInterviewStudio() {
                 <div className="flex items-center flex-wrap gap-2">
                   <span
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
-                      byok.apiKey.trim()
+                      isByokReady
                         ? 'bg-[#238636]/15 border-[#238636]/50 text-[#3fb950]'
                         : 'bg-[#ffa116]/10 border-[#ffa116]/40 text-[#ffa116]'
                     }`}
                   >
-                    {byok.apiKey.trim() ? <CheckCircle2 size={12} /> : <AlertTriangle size={12} />}
-                    {byok.apiKey.trim() ? 'API Key Ready' : 'Missing API Key'}
+                    {isByokReady ? <CheckCircle2 size={12} /> : <AlertTriangle size={12} />}
+                    {isByokReady ? 'API Key & Model Ready' : 'Missing API Key / Model'}
                   </span>
                   <span
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
@@ -1006,7 +1116,7 @@ export default function MockInterviewStudio() {
                     {resume?.sanitized_text ? <CheckCircle2 size={12} /> : <AlertTriangle size={12} />}
                     {resume?.sanitized_text ? 'Resume Loaded' : 'Missing Resume'}
                   </span>
-                  {(!byok.apiKey.trim() || !resume?.sanitized_text) && (
+                  {(!isByokReady || !resume?.sanitized_text) && (
                     <button
                       type="button"
                       onClick={() => setShowMobileConfig(true)}
@@ -1044,7 +1154,7 @@ export default function MockInterviewStudio() {
                   <button
                     type="button"
                     onClick={handleStartInterview}
-                    disabled={isSending || !byok.apiKey.trim() || !resume?.sanitized_text}
+                    disabled={isSending || !isByokReady || !resume?.sanitized_text}
                     className="px-5 py-2.5 rounded-xl bg-[#238636] hover:bg-[#2ea043] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-bold flex items-center gap-2 shadow-lg shadow-[#238636]/20"
                   >
                     {isSending ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}

@@ -107,8 +107,12 @@ export const getInterviewProviders = () => api.get('/interview/providers');
 export const getSavedResume = () => api.get('/interview/resume');
 export const deleteSavedResume = () => api.delete('/interview/resume');
 export const parseResumeUpload = (data) => api.post('/interview/resume/parse', data);
-export const testLlmApiKey = (provider, model, apiKey) =>
-  api.post('/interview/test-key', { provider, model }, { headers: { 'X-LLM-Api-Key': apiKey } });
+export const testLlmApiKey = (provider, model, apiKey, customBaseUrl = '') =>
+  api.post(
+    '/interview/test-key',
+    { provider, model, custom_base_url: customBaseUrl || undefined },
+    { headers: { 'X-LLM-Api-Key': apiKey } }
+  );
 export const getInterviewHistory = () => api.get('/interview/history');
 export const deleteInterviewHistory = (id) => api.delete(`/interview/history/${id}`);
 export const startMockInterview = (data, apiKey) =>

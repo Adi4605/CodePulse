@@ -183,13 +183,15 @@ class ResumeParseRequest(BaseModel):
 
 
 class InterviewTestKeyRequest(BaseModel):
-    provider: Literal["gemini", "openai", "groq"] = "gemini"
-    model: Optional[str] = Field(default=None, max_length=80)
+    provider: str = Field(default="gemini", min_length=2, max_length=40)
+    model: Optional[str] = Field(default=None, max_length=120)
+    custom_base_url: Optional[str] = Field(default=None, max_length=240)
 
 
 class InterviewStartRequest(BaseModel):
-    provider: Literal["gemini", "openai", "groq"] = "gemini"
-    model: Optional[str] = Field(default=None, max_length=80)
+    provider: str = Field(default="gemini", min_length=2, max_length=40)
+    model: Optional[str] = Field(default=None, max_length=120)
+    custom_base_url: Optional[str] = Field(default=None, max_length=240)
     target_role: str = Field(default="Backend / SDE-1", min_length=2, max_length=80)
     interview_type: Literal["resume_deep_dive", "technical_mixed", "behavioral_system"] = "resume_deep_dive"
     max_turns: int = Field(default=6, ge=3, le=12)
@@ -198,8 +200,9 @@ class InterviewStartRequest(BaseModel):
 
 
 class InterviewTurnRequest(BaseModel):
-    provider: Literal["gemini", "openai", "groq"] = "gemini"
-    model: Optional[str] = Field(default=None, max_length=80)
+    provider: str = Field(default="gemini", min_length=2, max_length=40)
+    model: Optional[str] = Field(default=None, max_length=120)
+    custom_base_url: Optional[str] = Field(default=None, max_length=240)
     interview_id: Optional[str] = Field(default=None, max_length=64)
     answer: str = Field(..., min_length=1, max_length=6000)
     code_context: str = Field(default="", max_length=10_000)
@@ -208,7 +211,8 @@ class InterviewTurnRequest(BaseModel):
 
 
 class InterviewFinishRequest(BaseModel):
-    provider: Literal["gemini", "openai", "groq"] = "gemini"
-    model: Optional[str] = Field(default=None, max_length=80)
+    provider: str = Field(default="gemini", min_length=2, max_length=40)
+    model: Optional[str] = Field(default=None, max_length=120)
+    custom_base_url: Optional[str] = Field(default=None, max_length=240)
     interview_id: Optional[str] = Field(default=None, max_length=64)
     ephemeral_session: Optional[dict] = None

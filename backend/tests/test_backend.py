@@ -425,6 +425,61 @@ class BackendCoreTests(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_multi_provider_models_anthropic_and_custom_ssrf(self):
+        from unittest.mock import patch
+        import llm_client
+
+        # OpenRouter model IDs with slashes & :free tags work seamlessly
+        prov, model, key, url = llm_client.resolve_credentials(
+            "openrouter",
+            "anthropic/claude-3.5-sonnet:free",
+            "sk-or-v1-testkey12345",
+        )
+        self.assertEqual(prov, "openrouter")
+        self.assertEqual(model, "anthropic/claude-3.5-sonnet:free")
+        self.assertEqual(url, "https://openrouter.ai/api/v1/chat/completions")
+
+        # Anthropic adapter formats Messages API payload cleanly
+        captured = {}
+
+        def fake_post(target_url, headers, payload, timeout=45):
+            captured["url"] = target_url
+            captured["headers"] = headers
+            captured["payload"] = payload
+            return {"content": [{"type": "text", "text": "Claude test reply"}]}
+
+        with patch("llm_client._http_post_json", side_effect=fake_post):
+            reply = llm_client.call_llm_chat(
+                provider="anthropic",
+                api_key="sk-ant-testkey123456",
+                model="claude-sonnet-4-5",
+                system_prompt="Interview system prompt",
+                messages=[{"role": "assistant", "content": "Intro"}, {"role": "user", "content": "Hello"}],
+            )
+        self.assertEqual(reply, "Claude test reply")
+        self.assertEqual(captured["url"], "https://api.anthropic.com/v1/messages")
+        self.assertEqual(captured["headers"]["x-api-key"], "sk-ant-testkey123456")
+        self.assertEqual(captured["payload"]["messages"][0]["role"], "user")
+
+        # Custom HTTPS OpenAI-compatible URL blocks localhost / private SSRF targets
+        for bad_url in (
+            "http://api.example.com/v1",
+            "https://localhost:8000/v1",
+            "https://127.0.0.1/v1",
+            "https://169.254.169.254/latest",
+            "https://10.0.0.5/v1",
+        ):
+            with self.assertRaises(ValueError):
+                llm_client.resolve_credentials("custom", "my-model", "sk-custom-key-12345", bad_url)
+
+        with patch("llm_client.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]):
+            c_prov, c_mod, _, c_url = llm_client.resolve_credentials(
+                "custom", "meta-llama/Llama-3.3-70B-Instruct-Turbo", "sk-together-123456", "https://api.together.xyz/v1/"
+            )
+        self.assertEqual(c_prov, "custom")
+        self.assertEqual(c_mod, "meta-llama/Llama-3.3-70B-Instruct-Turbo")
+        self.assertEqual(c_url, "https://api.together.xyz/v1/chat/completions")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

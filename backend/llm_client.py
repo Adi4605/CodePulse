@@ -1,13 +1,18 @@
 """
-llm_client.py – Secure multi-provider BYOK LLM adapter (Gemini, OpenAI, Groq).
-Routes strictly to hardcoded official HTTPS endpoints; API keys are never persisted or logged.
+llm_client.py – Secure multi-provider BYOK LLM adapter.
+Supports Gemini, OpenAI, Anthropic (Claude), OpenRouter, Groq, DeepSeek, Mistral,
+and SSRF-checked Custom OpenAI-compatible HTTPS endpoints.
+API keys are passed per-request in memory and never persisted or logged.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
+import socket
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -16,29 +21,164 @@ PROVIDER_CONFIGS: dict[str, dict[str, Any]] = {
         "label": "Google Gemini (AI Studio)",
         "default_model": "gemini-2.5-flash",
         "allowed_models": ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
+        "api_style": "gemini",
     },
     "openai": {
         "label": "OpenAI",
         "default_model": "gpt-4o-mini",
-        "allowed_models": ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
+        "allowed_models": ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "o3-mini"],
+        "api_style": "openai",
+        "endpoint": "https://api.openai.com/v1/chat/completions",
+        "supports_json_mode": True,
+    },
+    "anthropic": {
+        "label": "Anthropic (Claude)",
+        "default_model": "claude-sonnet-4-5",
+        "allowed_models": ["claude-sonnet-4-5", "claude-3-5-haiku-latest", "claude-3-7-sonnet-latest"],
+        "api_style": "anthropic",
+        "endpoint": "https://api.anthropic.com/v1/messages",
+    },
+    "openrouter": {
+        "label": "OpenRouter (Multi-Model)",
+        "default_model": "openai/gpt-4o-mini",
+        "allowed_models": [
+            "openai/gpt-4o-mini",
+            "anthropic/claude-3.5-sonnet",
+            "google/gemini-2.5-flash",
+            "meta-llama/llama-3.3-70b-instruct:free",
+            "deepseek/deepseek-chat-v3-0324:free",
+        ],
+        "api_style": "openai",
+        "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+        "supports_json_mode": True,
     },
     "groq": {
         "label": "Groq Cloud",
         "default_model": "llama-3.3-70b-versatile",
-        "allowed_models": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768"],
+        "allowed_models": [
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+            "deepseek-r1-distill-llama-70b",
+        ],
+        "api_style": "openai",
+        "endpoint": "https://api.groq.com/openai/v1/chat/completions",
+        "supports_json_mode": False,
+    },
+    "deepseek": {
+        "label": "DeepSeek",
+        "default_model": "deepseek-chat",
+        "allowed_models": ["deepseek-chat", "deepseek-reasoner"],
+        "api_style": "openai",
+        "endpoint": "https://api.deepseek.com/chat/completions",
+        "supports_json_mode": True,
+    },
+    "mistral": {
+        "label": "Mistral AI",
+        "default_model": "mistral-small-latest",
+        "allowed_models": ["mistral-small-latest", "mistral-large-latest", "codestral-latest"],
+        "api_style": "openai",
+        "endpoint": "https://api.mistral.ai/v1/chat/completions",
+        "supports_json_mode": False,
+    },
+    "custom": {
+        "label": "Custom (OpenAI-Compatible)",
+        "default_model": "gpt-4o-mini",
+        "allowed_models": ["gpt-4o-mini"],
+        "api_style": "openai",
+        "requires_base_url": True,
+        "supports_json_mode": False,
     },
 }
 
+# Only send fields needed by the frontend UI
+PUBLIC_PROVIDER_METADATA: dict[str, dict[str, Any]] = {
+    pid: {
+        "label": cfg["label"],
+        "default_model": cfg["default_model"],
+        "allowed_models": cfg["allowed_models"],
+        "requires_base_url": bool(cfg.get("requires_base_url", False)),
+    }
+    for pid, cfg in PROVIDER_CONFIGS.items()
+}
 
-def resolve_credentials(provider: str, model: str | None, header_api_key: str | None) -> tuple[str, str, str]:
+
+def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def validate_custom_base_url(raw_url: str | None) -> str:
+    """Validate and normalize an HTTPS OpenAI-compatible base URL, blocking local/private SSRF targets."""
+    cleaned = (raw_url or "").strip().rstrip("/")
+    if not cleaned:
+        raise ValueError("Custom provider requires an HTTPS Base URL (e.g. https://api.together.xyz/v1).")
+
+    parsed = urllib.parse.urlparse(cleaned)
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        raise ValueError("Custom Base URL must start with https:// and include a valid domain.")
+    if parsed.username or parsed.password:
+        raise ValueError("Custom Base URL must not include embedded credentials.")
+
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host == "localhost" or host.endswith((".local", ".localhost", ".internal")):
+        raise ValueError("Custom Base URL cannot point to localhost or internal domains.")
+
+    # Block raw private/loopback/link-local IP literals
+    try:
+        literal_ip = ipaddress.ip_address(host)
+    except ValueError:
+        literal_ip = None
+
+    if literal_ip is not None:
+        if _is_forbidden_ip(literal_ip):
+            raise ValueError("Custom Base URL cannot point to private or local IP addresses.")
+    else:
+        # Resolve DNS to prevent DNS-rebinding / internal hostname resolution where resolvable
+        try:
+            infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
+            for info in infos:
+                addr_str = info[4][0].split("%")[0]
+                resolved_ip = ipaddress.ip_address(addr_str)
+                if _is_forbidden_ip(resolved_ip):
+                    raise ValueError("Custom Base URL resolves to a blocked private/internal IP address.")
+        except socket.gaierror:
+            # Leave actual network failure to the outbound HTTP call
+            pass
+
+    if cleaned.endswith("/chat/completions"):
+        return cleaned
+    return f"{cleaned}/chat/completions"
+
+
+def resolve_credentials(
+    provider: str,
+    model: str | None,
+    header_api_key: str | None,
+    custom_base_url: str | None = None,
+) -> tuple[str, str, str, str | None]:
     prov = (provider or "gemini").strip().lower()
     if prov not in PROVIDER_CONFIGS:
-        raise ValueError(f"Unsupported AI provider '{prov}'. Choose gemini, openai, or groq.")
+        supported = ", ".join(PROVIDER_CONFIGS.keys())
+        raise ValueError(f"Unsupported AI provider '{prov}'. Choose one of: {supported}.")
     cfg = PROVIDER_CONFIGS[prov]
 
-    chosen_model = (model or cfg["default_model"]).strip()
-    if not re.match(r"^[A-Za-z0-9._-]+$", chosen_model):
+    raw_model = (model or "").strip()
+    if not raw_model:
         chosen_model = cfg["default_model"]
+    elif not re.match(r"^[A-Za-z0-9._:/@-]{1,120}$", raw_model):
+        raise ValueError("Model ID contains unsupported characters. Use letters, numbers, '.', '_', '-', ':', '/', or '@'.")
+    else:
+        chosen_model = raw_model
+
+    resolved_endpoint: str | None = cfg.get("endpoint")
+    if cfg.get("requires_base_url"):
+        resolved_endpoint = validate_custom_base_url(custom_base_url)
 
     key = (header_api_key or "").strip()
     if key == "__demo__":
@@ -49,7 +189,7 @@ def resolve_credentials(provider: str, model: str | None, header_api_key: str | 
 
     if len(key) < 10:
         raise ValueError("Please enter a valid API key (passed securely via header, never stored on our server).")
-    return prov, chosen_model, key
+    return prov, chosen_model, key, resolved_endpoint
 
 
 def _http_post_json(url: str, headers: dict[str, str], payload: dict[str, Any], timeout: int = 45) -> dict[str, Any]:
@@ -63,14 +203,18 @@ def _http_post_json(url: str, headers: dict[str, str], payload: dict[str, Any], 
         try:
             raw_err = err.read().decode("utf-8", errors="replace")
             parsed = json.loads(raw_err)
-            msg = parsed.get("error", {}).get("message") or parsed.get("message") or raw_err
+            msg = (
+                parsed.get("error", {}).get("message")
+                if isinstance(parsed.get("error"), dict)
+                else parsed.get("error") or parsed.get("message") or raw_err
+            )
         except Exception:
             msg = raw_err or str(err)
-        if err.code in (401, 403) or (err.code == 400 and "api key" in msg.lower()):
+        if err.code in (401, 403) or (err.code == 400 and "api key" in str(msg).lower()):
             raise ValueError(f"API key rejected by provider ({err.code}). Verify your key and permissions.")
         if err.code == 429:
             raise ValueError("Provider rate/quota limit reached (429). Wait a moment or check your API quota.")
-        raise RuntimeError(f"AI provider error ({err.code}): {msg[:260]}")
+        raise RuntimeError(f"AI provider error ({err.code}): {str(msg)[:260]}")
     except urllib.error.URLError as err:
         raise RuntimeError(f"Could not reach AI provider: {err.reason}")
 
@@ -84,9 +228,15 @@ def call_llm_chat(
     temperature: float = 0.45,
     max_tokens: int = 850,
     json_mode: bool = False,
+    custom_base_url: str | None = None,
 ) -> str:
-    """Send normalized conversation messages to Gemini, OpenAI, or Groq and return assistant text."""
-    if provider == "gemini":
+    """Send normalized conversation messages to any configured AI provider and return assistant text."""
+    cfg = PROVIDER_CONFIGS.get(provider)
+    if not cfg:
+        raise ValueError(f"Unsupported provider: {provider}")
+    style = cfg["api_style"]
+
+    if style == "gemini":
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         contents = []
         for msg in messages:
@@ -121,12 +271,48 @@ def call_llm_chat(
             raise RuntimeError("Gemini returned an empty response.")
         return text
 
-    # OpenAI / Groq compatible chat/completions format
-    url = (
-        "https://api.openai.com/v1/chat/completions"
-        if provider == "openai"
-        else "https://api.groq.com/openai/v1/chat/completions"
-    )
+    if style == "anthropic":
+        url = cfg["endpoint"]
+        claude_messages: list[dict[str, str]] = []
+        for msg in messages:
+            role = "assistant" if msg.get("role") == "assistant" else "user"
+            text_val = msg.get("content", "")
+            if not claude_messages and role != "user":
+                claude_messages.append({"role": "user", "content": "Start the interview."})
+            if claude_messages and claude_messages[-1]["role"] == role:
+                claude_messages[-1]["content"] += f"\n\n{text_val}"
+            else:
+                claude_messages.append({"role": role, "content": text_val})
+        if not claude_messages:
+            claude_messages = [{"role": "user", "content": "Start the interview."}]
+
+        payload = {
+            "model": model,
+            "system": system_prompt,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "messages": claude_messages,
+        }
+        data = _http_post_json(
+            url,
+            headers={
+                "Content-Type": "application/json",
+                "x-api-key": api_key,
+                "anthropic-version": "2023-06-01",
+            },
+            payload=payload,
+        )
+        blocks = data.get("content") or []
+        text = "".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text").strip()
+        if not text:
+            raise RuntimeError("Anthropic returned an empty response.")
+        return text
+
+    # OpenAI-compatible chat/completions format (OpenAI, OpenRouter, Groq, DeepSeek, Mistral, Custom)
+    url = custom_base_url or cfg.get("endpoint")
+    if not url:
+        raise ValueError("Missing endpoint URL for selected AI provider.")
+
     oai_messages = [{"role": "system", "content": system_prompt}] + [
         {"role": "assistant" if m.get("role") == "assistant" else "user", "content": m.get("content", "")}
         for m in messages
@@ -134,30 +320,32 @@ def call_llm_chat(
     payload: dict[str, Any] = {
         "model": model,
         "messages": oai_messages,
-        "temperature": temperature,
         "max_tokens": max_tokens,
     }
-    if json_mode and provider == "openai":
+    if not model.startswith(("o1", "o3", "o4")):
+        payload["temperature"] = temperature
+    if json_mode and cfg.get("supports_json_mode"):
         payload["response_format"] = {"type": "json_object"}
 
-    data = _http_post_json(
-        url,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        },
-        payload=payload,
-    )
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {api_key}",
+    }
+    if provider == "openrouter":
+        headers["HTTP-Referer"] = "https://codepulse-arena.app"
+        headers["X-Title"] = "CodePulse Arena"
+
+    data = _http_post_json(url, headers=headers, payload=payload)
     choices = data.get("choices") or []
     if not choices:
         raise RuntimeError(f"{provider} returned no choices.")
-    content = choices[0].get("message", {}).get("content", "").strip()
+    content = (choices[0].get("message", {}).get("content") or "").strip()
     if not content:
         raise RuntimeError(f"{provider} returned an empty response.")
     return content
 
 
-def test_api_key(provider: str, api_key: str, model: str) -> dict[str, str]:
+def test_api_key(provider: str, api_key: str, model: str, custom_base_url: str | None = None) -> dict[str, str]:
     reply = call_llm_chat(
         provider=provider,
         api_key=api_key,
@@ -166,6 +354,7 @@ def test_api_key(provider: str, api_key: str, model: str) -> dict[str, str]:
         messages=[{"role": "user", "content": "Say OK"}],
         temperature=0.0,
         max_tokens=16,
+        custom_base_url=custom_base_url,
     )
     return {"status": "ok", "provider": provider, "model": model, "reply": reply[:40]}
 
@@ -203,15 +392,15 @@ def build_interviewer_system_prompt(
         ),
         "behavioral_system": (
             "Conduct an engineering behavioral & system-design interview rooted in real incidents, teamwork conflicts, "
-            "ownership, and trade-offs from the candidate's resume projects."
+            "ownership, trade-offs, and scalability decisions connected to their resume experience."
         ),
-    }.get(interview_type, "Conduct a realistic software engineering technical interview based on the resume.")
+    }.get(interview_type, "Conduct a balanced technical interview based on the candidate's resume.")
 
     problem_ctx = ""
     if matched_problem:
         extra_meta = []
         if matched_problem.get("function_name"):
-            extra_meta.append(f"Function: {matched_problem['function_name']}()")
+            extra_meta.append(f"Function: `{matched_problem['function_name']}`")
         if matched_problem.get("tables_used"):
             extra_meta.append(f"Tables: {', '.join(matched_problem['tables_used'])}")
         meta_line = f" ({'; '.join(extra_meta)})" if extra_meta else ""
@@ -250,6 +439,7 @@ def evaluate_interview_scorecard(
     interview_type: str,
     transcript: list[dict[str, Any]],
     available_patterns: list[str],
+    custom_base_url: str | None = None,
 ) -> dict[str, Any]:
     transcript_lines = []
     for m in transcript:
@@ -290,6 +480,7 @@ Return ONLY valid JSON matching this exact schema (no extra commentary):
         temperature=0.2,
         max_tokens=900,
         json_mode=True,
+        custom_base_url=custom_base_url,
     )
     parsed = _extract_json_block(raw)
     dims = parsed.get("dimensions") or {}

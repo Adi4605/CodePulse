@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 import database as db
 from auth import get_optional_user, get_required_user
 from llm_client import (
-    PROVIDER_CONFIGS,
+    PUBLIC_PROVIDER_METADATA,
     build_interviewer_system_prompt,
     call_llm_chat,
     evaluate_interview_scorecard,
@@ -74,7 +74,7 @@ def _pick_matched_problem(target_role: str, resume_text: str, user_id: str | Non
 @router.get("/providers")
 def get_providers():
     return {
-        "providers": PROVIDER_CONFIGS,
+        "providers": PUBLIC_PROVIDER_METADATA,
         "demo_available": bool(os.environ.get("CODEPULSE_DEMO_API_KEY", "").strip()),
     }
 
@@ -119,8 +119,10 @@ def check_api_key(
     x_llm_api_key: str | None = Header(default=None),
 ):
     try:
-        prov, model, key = resolve_credentials(req.provider, req.model, x_llm_api_key)
-        return test_api_key(prov, key, model)
+        prov, model, key, resolved_url = resolve_credentials(
+            req.provider, req.model, x_llm_api_key, req.custom_base_url
+        )
+        return test_api_key(prov, key, model, custom_base_url=resolved_url)
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as exc:
@@ -162,7 +164,9 @@ def start_interview(
         raise HTTPException(status_code=400, detail="Please upload or paste your resume before starting a mock interview.")
 
     try:
-        prov, model, key = resolve_credentials(req.provider, req.model, x_llm_api_key)
+        prov, model, key, resolved_url = resolve_credentials(
+            req.provider, req.model, x_llm_api_key, req.custom_base_url
+        )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
 
@@ -194,6 +198,7 @@ def start_interview(
             ],
             temperature=0.45,
             max_tokens=450,
+            custom_base_url=resolved_url,
         )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -242,7 +247,9 @@ def send_interview_turn(
         raise HTTPException(status_code=404, detail="Interview session not found. Please start a new interview.")
 
     try:
-        prov, model, key = resolve_credentials(req.provider, req.model, x_llm_api_key)
+        prov, model, key, resolved_url = resolve_credentials(
+            req.provider, req.model, x_llm_api_key, req.custom_base_url
+        )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
 
@@ -278,6 +285,7 @@ def send_interview_turn(
             messages=[{"role": m["role"], "content": m["content"]} for m in messages[-16:]],
             temperature=0.45,
             max_tokens=500,
+            custom_base_url=resolved_url,
         )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -319,7 +327,9 @@ def finish_interview(
         raise HTTPException(status_code=400, detail="Answer at least one interview question before generating a scorecard.")
 
     try:
-        prov, model, key = resolve_credentials(req.provider, req.model, x_llm_api_key)
+        prov, model, key, resolved_url = resolve_credentials(
+            req.provider, req.model, x_llm_api_key, req.custom_base_url
+        )
         scorecard = evaluate_interview_scorecard(
             provider=prov,
             api_key=key,
@@ -329,6 +339,7 @@ def finish_interview(
             interview_type=session_obj.get("interview_type", "resume_deep_dive"),
             transcript=messages,
             available_patterns=list(PATTERN_ANCHORS.keys()),
+            custom_base_url=resolved_url,
         )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
