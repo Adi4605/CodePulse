@@ -1,0 +1,88 @@
+"""Pattern recognition quiz question bank for active recall sprints."""
+
+QUIZ_QUESTION_BANK = [
+    {
+        "id": "q1",
+        "scenario": "You have an array of daily temperatures. For each day, return how many days you would have to wait until a warmer temperature.",
+        "options": ["Two Pointers", "Monotonic Stack", "Sliding Window", "Dynamic Programming"],
+        "answer": "Monotonic Stack",
+        "anchor_cue": "Next Greater Element pattern. Store unresolved indices on a decreasing stack. Pop and resolve when a warmer temp is found.",
+    },
+    {
+        "id": "q2",
+        "scenario": "Given an integer array and target sum K, count all contiguous subarrays whose sum equals K (array contains negative numbers).",
+        "options": ["Two Pointers", "Sliding Window", "Prefix Sum + Hash Map", "Binary Search"],
+        "answer": "Prefix Sum + Hash Map",
+        "anchor_cue": "Negative numbers break Sliding Window monotonicity! Use prefix_sum and track seen prefix counts in a Hash Map (curr_sum - K).",
+    },
+    {
+        "id": "q3",
+        "scenario": "Find the length of the longest substring without repeating characters.",
+        "options": ["Sliding Window", "Monotonic Stack", "Binary Search on Answer", "Interval Merging"],
+        "answer": "Sliding Window",
+        "anchor_cue": "Expand right pointer. When duplicate occurs, jump left pointer to last_seen[char] + 1.",
+    },
+    {
+        "id": "q4",
+        "scenario": "Given an array of meeting time intervals [start, end], determine the minimum number of conference rooms required.",
+        "options": ["Dynamic Programming", "Min-Heap on End Times", "Kahn's Topological Sort", "Two Pointers inward"],
+        "answer": "Min-Heap on End Times",
+        "anchor_cue": "Sort meetings by start time. Push end times into Min-Heap. If new start >= heap[0], room is freed (heapreplace).",
+    },
+    {
+        "id": "q5",
+        "scenario": "A conveyor belt has packages with weights. Find the minimum ship capacity needed to ship all packages within D days.",
+        "options": ["Greedy Choice", "Binary Search on Answer", "Sliding Window", "Breadth-First Search"],
+        "answer": "Binary Search on Answer",
+        "anchor_cue": "Answer range [max(weights), sum(weights)] is monotonic (cannot ship -> can ship). Binary search capacity.",
+    },
+    {
+        "id": "q6",
+        "scenario": "Given a directed graph of course prerequisites [a, b], determine if it is possible to finish all courses without cyclical deadlock.",
+        "options": ["Dijkstra's Algorithm", "Kahn's Topological Sort (Indegree BFS)", "Union Find Disjoint Set", "Sliding Window"],
+        "answer": "Kahn's Topological Sort (Indegree BFS)",
+        "anchor_cue": "Calculate indegrees. Enqueue nodes with 0 indegree. If total processed != total courses, a directed cycle exists.",
+    },
+    {
+        "id": "q7",
+        "scenario": "In SQL, you need to calculate the median order value and 90th percentile price across categories while skipping malformed string prices like 'INVALID'.",
+        "options": ["AVG() + CAST()", "MEDIAN() / PERCENTILE_CONT() + TRY_CAST()", "GROUP_CONCAT() + PARSE()", "SUM() OVER() + NULLIF()"],
+        "answer": "MEDIAN() / PERCENTILE_CONT() + TRY_CAST()",
+        "anchor_cue": "TRY_CAST / TRY_CONVERT safely yields NULL on corrupt strings without aborting; MEDIAN() and PERCENTILE_CONT() handle skewed distributions.",
+    },
+    {
+        "id": "q8",
+        "scenario": "In SQL, you need the last value in each partitioned window, and find LAST_VALUE() is only returning the current row's value.",
+        "options": ["Use ROW_NUMBER() instead", "Add ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING", "Switch to GROUP BY", "Wrap in COALESCE()"],
+        "answer": "Add ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING",
+        "anchor_cue": "Default SQL window frames run from UNBOUNDED PRECEDING to CURRENT ROW! Always extend the frame to UNBOUNDED FOLLOWING for LAST_VALUE/NTH_VALUE.",
+    },
+    {
+        "id": "q9",
+        "scenario": "In SQL, dividing revenue by `bonus_discount` throws a ZeroDivisionError on rows where `bonus_discount` is 0.",
+        "options": ["revenue / ZEROIFNULL(bonus_discount)", "COALESCE(revenue / NULLIF(bonus_discount, 0), 0)", "NVL(bonus_discount, 1) / revenue", "CAST(revenue AS TEXT)"],
+        "answer": "COALESCE(revenue / NULLIF(bonus_discount, 0), 0)",
+        "anchor_cue": "Zero-Division Guard: NULLIF(denom, 0) turns 0 into NULL cleanly so SQL returns NULL instead of crashing, then COALESCE supplies 0 fallback.",
+    },
+    {
+        "id": "q11",
+        "scenario": "In SQL, you want to add a new JSON key ONLY if it doesn't already exist in `attributes_json`, without overwriting existing keys.",
+        "options": ["JSON_SET()", "JSON_REPLACE()", "JSON_INSERT()", "JSON_REMOVE()"],
+        "answer": "JSON_INSERT()",
+        "anchor_cue": "JSON_INSERT only writes missing keys; JSON_REPLACE only updates existing keys; JSON_SET upserts both!",
+    },
+    {
+        "id": "q12",
+        "scenario": "In SQL, you need to mask session tokens irreversibly in audit logs before storage, NOT encode them reversibly.",
+        "options": ["ENCODE(token, 'base64')", "SHA256(token) / HASHBYTES('SHA2_256', token)", "DECODE(token, 'hex')", "TRANSLATE(token, 'abc', '123')"],
+        "answer": "SHA256(token) / HASHBYTES('SHA2_256', token)",
+        "anchor_cue": "Base64/Hex ENCODE() is trivially reversible! Always use SHA-256 / SHA-2 cryptographic digests for irreversible token anonymization.",
+    },
+    {
+        "id": "q10",
+        "scenario": "You are given an array where you can jump up to nums[i] steps. Determine if you are able to reach the last index.",
+        "options": ["Greedy (Track Max Reach)", "Backtracking (Try all combinations)", "Breadth-First Search on tree", "Binary Search"],
+        "answer": "Greedy (Track Max Reach)",
+        "anchor_cue": "At index i, if i > max_reach return False; else max_reach = max(max_reach, i + nums[i]).",
+    },
+]

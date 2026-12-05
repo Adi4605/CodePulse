@@ -1,0 +1,16 @@
+.git
+.gitignore
+node_modules
+frontend/node_modules
+frontend/dist
+backend/__pycache__
+backend/**/__pycache__
+backend/.secret_key
+backend/*.db
+backend/*.db-wal
+backend/*.db-shm
+.env
+screenshots
+desktop
+mobile
+vcam

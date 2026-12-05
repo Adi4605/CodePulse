@@ -1,0 +1,643 @@
+import { useState, useEffect, useCallback, useMemo } from 'react';
+import useAppStore from '../../stores/appStore';
+import CodeMirror from '@uiw/react-codemirror';
+import { python } from '@codemirror/lang-python';
+import { EditorView } from '@codemirror/view';
+import { oneDark } from '@codemirror/theme-one-dark';
+import {
+  Play, Zap, CheckCircle2, Loader2, FileCode, Lightbulb,
+  Bookmark, ArrowRight, PanelRightOpen, PanelLeftOpen, RotateCcw, Maximize2, Minimize2
+} from 'lucide-react';
+import {
+  generateLevel1Faded,
+  generateLevel2Scaffold,
+  generateLevel3Blank,
+  peekNextCodeLine
+} from '../../utils/fadedCodeGenerator';
+import { fireConfettiBurst } from '../../utils/confetti';
+import { useResizablePane } from '../../hooks/useResizablePane';
+import PythonQuestionPane from './PythonQuestionPane';
+import PythonTestCasesPane from './PythonTestCasesPane';
+import EditorSettingsPopover from '../Common/EditorSettingsPopover';
+
+const EMPTY_CASES = [];
+
+export default function SandboxTab({ onScroll }) {
+  const selectedProblem = useAppStore((s) => s.selectedProblem);
+  const sandboxCode = useAppStore((s) => s.sandboxCode);
+  const setSandboxCode = useAppStore((s) => s.setSandboxCode);
+  const sandboxResults = useAppStore((s) => s.sandboxResults);
+  const isRunning = useAppStore((s) => s.isRunning);
+  const runSandbox = useAppStore((s) => s.runSandbox);
+  const runTrace = useAppStore((s) => s.runTrace);
+  const setActiveTab = useAppStore((s) => s.setActiveTab);
+  const savePassingSolution = useAppStore((s) => s.savePassingSolution);
+  const fetchUserSolution = useAppStore((s) => s.fetchUserSolution);
+  const userSavedSolutions = useAppStore((s) => s.userSavedSolutions);
+  const addCustomCaseForProblem = useAppStore((s) => s.addCustomCaseForProblem);
+  const removeCustomCaseForProblem = useAppStore((s) => s.removeCustomCaseForProblem);
+  const notify = useAppStore((s) => s.notify);
+  const requestConfirm = useAppStore((s) => s.requestConfirm);
+  const resetDraftCode = useAppStore((s) => s.resetDraftCode);
+  const editorPrefs = useAppStore((s) => s.editorPrefs);
+  const isFocusMode = useAppStore((s) => s.isFocusMode);
+  const toggleFocusMode = useAppStore((s) => s.toggleFocusMode);
+  const customCases = useAppStore((s) =>
+    selectedProblem?.id ? (s.customCasesById[selectedProblem.id] || EMPTY_CASES) : EMPTY_CASES
+  );
+
+  const code = sandboxCode || generateLevel3Blank(selectedProblem);
+  const [activeSideTab, setActiveSideTab] = useState('cases');
+  const [selectedCaseIdx, setSelectedCaseIdx] = useState(0);
+  const [activeLevel, setActiveLevel] = useState(() =>
+    selectedProblem?.id && useAppStore.getState().draftCodeById[selectedProblem.id] ? 'draft' : 'level3'
+  );
+  const [mobilePane, setMobilePane] = useState('code'); // 'question' | 'code' | 'tests'
+  const [activeHint, setActiveHint] = useState(null);
+  const [peekCount, setPeekCount] = useState(0);
+  const [savedSuccessMsg, setSavedSuccessMsg] = useState(false);
+
+  const {
+    size: promptPaneWidth,
+    isMinimized: isPromptMinimized,
+    setIsMinimized: setIsPromptMinimized,
+    isDragging: isDraggingPrompt,
+    onDragStart: handlePromptDragStart,
+    resetSize: resetPromptWidth,
+  } = useResizablePane({
+    storageKey: 'cp_py_prompt_w',
+    defaultSize: 310,
+    minSize: 200,
+    maxSize: 480,
+    collapseBelow: 120,
+    direction: 1,
+  });
+
+  const {
+    size: rightPaneWidth,
+    isMinimized: isRightPaneMinimized,
+    setIsMinimized: setIsRightPaneMinimized,
+    isDragging: isDraggingPane,
+    onDragStart: handleRightDragStart,
+    resetSize: resetRightWidth,
+  } = useResizablePane({
+    storageKey: 'cp_testpane_w',
+    defaultSize: 340,
+    minSize: 240,
+    maxSize: 680,
+    collapseBelow: 140,
+    direction: -1,
+  });
+
+  useEffect(() => {
+    if (selectedProblem?.id) {
+      fetchUserSolution(selectedProblem.id);
+    }
+  }, [selectedProblem?.id, fetchUserSolution]);
+
+  const savedSolution = userSavedSolutions[selectedProblem?.id];
+
+  const testCases = useMemo(
+    () => [...(selectedProblem?.test_cases || []), ...customCases],
+    [selectedProblem, customCases]
+  );
+
+  const { initialParamValues, initialInputStr, initialExpectedStr } = useMemo(() => {
+    if (selectedProblem?.test_cases?.length > 0) {
+      const firstInput = selectedProblem.test_cases[0].input || {};
+      const paramObj = {};
+      Object.entries(firstInput).forEach(([k, v]) => {
+        paramObj[k] = JSON.stringify(v);
+      });
+      return {
+        initialParamValues: paramObj,
+        initialInputStr: JSON.stringify(firstInput),
+        initialExpectedStr: JSON.stringify(selectedProblem.test_cases[0].expected),
+      };
+    }
+    return { initialParamValues: {}, initialInputStr: '{}', initialExpectedStr: '' };
+  }, [selectedProblem]);
+
+  const handleLevelChange = (level) => {
+    setActiveHint(null);
+    if (level === 'level3') {
+      setActiveLevel('level3');
+      setSandboxCode(generateLevel3Blank(selectedProblem));
+    } else if (level === 'level2') {
+      setActiveLevel('level2');
+      setSandboxCode(generateLevel2Scaffold(selectedProblem));
+    } else if (level === 'level1') {
+      setActiveLevel('level1');
+      setSandboxCode(generateLevel1Faded(selectedProblem?.solution_code));
+    } else if (level === 'vault') {
+      if (savedSolution?.code) {
+        setActiveLevel('vault');
+        setSandboxCode(savedSolution.code);
+      } else {
+        notify('No saved solution yet. Pass all test cases to save your code to Vault.', 'warning');
+      }
+    } else if (level === 'optimal') {
+      requestConfirm({
+        title: 'Load Reference Solution?',
+        message: 'Loading the reference solution will overwrite your current draft code.',
+        confirmLabel: 'Load Reference',
+        onConfirm: () => {
+          setActiveLevel('optimal');
+          setSandboxCode(selectedProblem?.solution_code || '');
+        },
+      });
+    }
+  };
+
+  const handlePeekNextLine = () => {
+    const hint = peekNextCodeLine(code, selectedProblem?.solution_code);
+    if (!hint) {
+      notify('You have already matched all lines in the reference solution!', 'success');
+      return;
+    }
+    setActiveHint(hint);
+    setPeekCount((p) => p + 1);
+  };
+
+  const handleInsertHint = () => {
+    if (!activeHint) return;
+    const lines = code.split('\n');
+    const passIdx = lines.findIndex((l) => l.trim() === 'pass');
+    if (passIdx !== -1) {
+      lines.splice(passIdx, 1, activeHint.rawLine);
+      setSandboxCode(lines.join('\n'));
+    } else {
+      setSandboxCode(`${code.trimEnd()}\n    ${activeHint.lineText}\n`);
+    }
+    setActiveHint(null);
+  };
+
+  const handleRunAll = useCallback(async () => {
+    if (!selectedProblem) return;
+    setIsRightPaneMinimized(false);
+    setActiveSideTab('results');
+    const casesToRun = testCases.map((tc) => ({
+      input: tc.input,
+      expected: tc.expected,
+      label: tc.label,
+    }));
+    const resData = await runSandbox(code, selectedProblem.function_name, casesToRun, selectedProblem.id);
+    const results = resData?.results;
+    if (results && results.length > 0 && results.every((r) => r.passed)) {
+      await savePassingSolution(selectedProblem.id, code, 'python');
+      setSavedSuccessMsg(true);
+      fireConfettiBurst();
+      setTimeout(() => setSavedSuccessMsg(false), 5000);
+    }
+  }, [code, runSandbox, savePassingSolution, selectedProblem, setIsRightPaneMinimized, testCases]);
+
+  const handleDryRunCase = useCallback(async (caseIdx = selectedCaseIdx) => {
+    if (!selectedProblem) return;
+    setSandboxCode(code);
+    const chosen = testCases[caseIdx] || testCases[0];
+    if (chosen) {
+      setSelectedCaseIdx(caseIdx);
+    }
+    await runTrace(selectedProblem.id, null, chosen?.input, code);
+    setActiveTab('dryrun');
+  }, [code, runTrace, selectedCaseIdx, selectedProblem, setActiveTab, setSandboxCode, testCases]);
+
+  const handleDryRunMyCode = useCallback(() => {
+    handleDryRunCase(selectedCaseIdx);
+  }, [handleDryRunCase, selectedCaseIdx]);
+
+  const handleResetDraft = () => {
+    if (!selectedProblem) return;
+    const starter = generateLevel3Blank(selectedProblem);
+    requestConfirm({
+      title: 'Reset Draft to Blank Starter?',
+      message: 'This clears your unsaved draft edits for this problem and restores Level 3 blank starter code.',
+      confirmLabel: 'Reset Draft',
+      onConfirm: () => {
+        setActiveLevel('level3');
+        setActiveHint(null);
+        resetDraftCode(selectedProblem.id, starter);
+        notify('Draft reset cleanly.', 'info', 2000);
+      },
+    });
+  };
+
+  const cmExtensions = useMemo(() => {
+    const fontSize = editorPrefs?.fontSize ?? 13;
+    const exts = [
+      python(),
+      EditorView.theme({
+        '&': { fontSize: `${fontSize}px` },
+      }),
+    ];
+    if (editorPrefs?.wordWrapPython) {
+      exts.push(EditorView.lineWrapping);
+    }
+    return exts;
+  }, [editorPrefs?.fontSize, editorPrefs?.wordWrapPython]);
+
+  // IDE shortcuts: Ctrl/Cmd+Enter runs tests; Ctrl/Cmd+Shift+Enter runs Dry-Run
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (useAppStore.getState().mode !== 'python' || useAppStore.getState().activeTab !== 'sandbox') return;
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleDryRunMyCode();
+        } else {
+          handleRunAll();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleDryRunMyCode, handleRunAll]);
+
+  const handleAddCustomCase = ({ customParamValues, customInputStr, customExpectedStr }) => {
+    try {
+      let parsedInput = {};
+      const paramKeys = Object.keys(customParamValues);
+      if (paramKeys.length > 0) {
+        paramKeys.forEach((k) => {
+          const raw = (customParamValues[k] ?? '').trim();
+          try {
+            parsedInput[k] = JSON.parse(raw);
+          } catch {
+            parsedInput[k] = raw;
+          }
+        });
+      } else {
+        parsedInput = JSON.parse(customInputStr);
+      }
+
+      let parsedExpected = null;
+      try {
+        parsedExpected = JSON.parse(customExpectedStr);
+      } catch {
+        parsedExpected = customExpectedStr;
+      }
+
+      const newCase = {
+        label: `Custom #${customCases.length + 1}`,
+        input: parsedInput,
+        expected: parsedExpected,
+      };
+      addCustomCaseForProblem(selectedProblem.id, newCase);
+      setSelectedCaseIdx(testCases.length);
+      notify('Custom test case added.', 'success', 2000);
+    } catch (err) {
+      notify(`Invalid JSON input: ${err.message}`, 'error');
+    }
+  };
+
+  const handleRemoveCustomCase = (customIdx) => {
+    removeCustomCaseForProblem(selectedProblem.id, customIdx);
+    setSelectedCaseIdx(0);
+  };
+
+  if (!selectedProblem) return null;
+
+  return (
+    <div className="h-full flex flex-col bg-[#0d1117] font-sans">
+      {/* Sandbox Main Toolbar */}
+      <div className="flex items-center justify-between px-4 py-2 bg-[#161b22] border-b border-[#30363d] flex-wrap gap-2">
+        <div className="flex items-center gap-2.5">
+          <span className="text-xs font-bold text-white flex items-center gap-1.5">
+            <FileCode size={14} className="text-[#ffa116]" />
+            Code & Recall
+          </span>
+          <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-[#0d1117] text-[#8b949e] border border-[#30363d]">
+            {selectedProblem.function_name}()
+          </span>
+          {savedSuccessMsg && (
+            <span className="px-2.5 py-0.5 bg-[#238636]/20 text-[#3fb950] border border-[#238636]/40 rounded text-[11px] font-semibold flex items-center gap-1 animate-pop">
+              <CheckCircle2 size={12} className="text-[#3fb950]" />
+              Saved to Vault!
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            onClick={handleResetDraft}
+            className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-[#0d1117] hover:bg-[#21262d] text-[#8b949e] hover:text-[#f85149] border border-[#30363d] transition-colors"
+            title="Reset code draft back to Level 3 blank starter"
+          >
+            <RotateCcw size={12} />
+            <span className="hidden lg:inline">Reset</span>
+          </button>
+
+          <EditorSettingsPopover showWrap={true} />
+
+          <button
+            type="button"
+            onClick={toggleFocusMode}
+            className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+              isFocusMode
+                ? 'bg-[#58a6ff]/15 text-[#79c0ff] border-[#58a6ff]/50'
+                : 'bg-[#0d1117] hover:bg-[#21262d] text-[#8b949e] hover:text-[#c9d1d9] border-[#30363d]'
+            }`}
+            title="Toggle Focus / Zen Mode (Alt+Z)"
+          >
+            {isFocusMode ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+            <span className="hidden lg:inline">{isFocusMode ? 'Focused' : 'Focus'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handlePeekNextLine}
+            className="gh-btn-secondary flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold text-[#ffa116] shadow-xs"
+            title="Reveal only the next logical line without spoiling the whole solution"
+          >
+            <Lightbulb size={13} className="text-[#ffa116]" />
+            <span>Peek Next Line</span>
+            {peekCount > 0 && (
+              <span className="px-1.5 py-0.2 bg-[#ffa116]/20 text-[#ffa116] rounded text-[10px] font-mono font-bold">
+                {peekCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDryRunMyCode}
+            disabled={isRunning}
+            className="gh-btn-secondary flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold text-[#e6edf3]"
+            title="Trace your own code step-by-step (Ctrl+Shift+Enter)"
+          >
+            <Zap size={13} className="text-[#58a6ff]" />
+            Dry-Run My Code
+          </button>
+
+          <button
+            type="button"
+            onClick={handleRunAll}
+            disabled={isRunning}
+            className="gh-btn-primary flex items-center gap-1.5 px-4 py-1.5 rounded-md text-xs font-bold shadow-xs"
+            title="Execute against all test cases (Ctrl+Enter)"
+          >
+            {isRunning ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} className="fill-white" />}
+            Run Tests
+          </button>
+        </div>
+      </div>
+
+      {/* Faded Practice Recall Level Bar */}
+      <div className="px-4 py-1.5 bg-[#0d1117] border-b border-[#30363d] flex items-center justify-between flex-wrap gap-2 text-xs">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="text-[11px] font-semibold text-[#8b949e] uppercase tracking-wider mr-1">
+            Recall Mode:
+          </span>
+
+          <button
+            type="button"
+            onClick={() => handleLevelChange('level3')}
+            className={`px-2.5 py-1 rounded-md font-semibold text-xs transition-all ${
+              activeLevel === 'level3'
+                ? 'bg-[#21262d] text-white border border-[#30363d] shadow-xs'
+                : 'text-[#8b949e] hover:text-[#c9d1d9] hover:bg-[#161b22]'
+            }`}
+          >
+            🎯 Level 3: Blank Canvas
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleLevelChange('level2')}
+            className={`px-2.5 py-1 rounded-md font-semibold text-xs transition-all ${
+              activeLevel === 'level2'
+                ? 'bg-[#21262d] text-white border border-[#30363d] shadow-xs'
+                : 'text-[#8b949e] hover:text-[#c9d1d9] hover:bg-[#161b22]'
+            }`}
+          >
+            📝 Level 2: Scaffold Recipe
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleLevelChange('level1')}
+            className={`px-2.5 py-1 rounded-md font-semibold text-xs transition-all ${
+              activeLevel === 'level1'
+                ? 'bg-[#21262d] text-white border border-[#30363d] shadow-xs'
+                : 'text-[#8b949e] hover:text-[#c9d1d9] hover:bg-[#161b22]'
+            }`}
+          >
+            🧩 Level 1: Faded Blanks
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleLevelChange('vault')}
+            className={`flex items-center gap-1 px-2.5 py-1 rounded-md font-semibold text-xs transition-all ${
+              activeLevel === 'vault'
+                ? 'bg-[#238636] text-white shadow-xs'
+                : savedSolution?.code
+                ? 'text-[#3fb950] hover:bg-[#238636]/10'
+                : 'text-[#8b949e] hover:bg-[#161b22]'
+            }`}
+          >
+            <Bookmark size={12} />
+            <span>My Saved Code</span>
+            {savedSolution?.code && <span className="w-1.5 h-1.5 rounded-full bg-[#3fb950]" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleLevelChange('optimal')}
+            className={`px-2 py-1 rounded-md font-semibold text-xs transition-all ${
+              activeLevel === 'optimal'
+                ? 'bg-[#ffa116] text-[#0d1117] font-bold'
+                : 'text-[#8b949e] hover:text-[#ffa116] hover:bg-[#161b22]'
+            }`}
+          >
+            📖 Reference
+          </button>
+        </div>
+
+        <span className="text-[11px] text-[#8b949e] font-mono hidden sm:inline">
+          Ctrl+Enter to Run
+        </span>
+      </div>
+
+      {/* Incremental Peek Next Line Banner */}
+      {activeHint && (
+        <div className="px-4 py-2 bg-[#161b22] border-b border-[#ffa116]/40 flex items-center justify-between animate-pop">
+          <div className="flex items-center gap-2">
+            <span className="px-2 py-0.5 rounded bg-[#ffa116]/20 text-[#ffa116] font-mono text-[10px] uppercase font-bold">
+              Line {activeHint.stepNumber} of {activeHint.totalSteps}
+            </span>
+            <code className="text-xs font-mono text-[#58a6ff] bg-[#0d1117] px-2 py-1 rounded border border-[#30363d]">
+              {activeHint.lineText}
+            </code>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleInsertHint}
+              className="gh-btn-primary flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold shadow-xs"
+            >
+              <span>Insert Line</span>
+              <ArrowRight size={12} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveHint(null)}
+              className="px-2 py-1 bg-[#21262d] hover:bg-[#30363d] text-[#8b949e] hover:text-white rounded text-xs transition-colors"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Pane Switcher (< 768px) so Question, Code & Tests never squeeze each other */}
+      <div className="md:hidden px-3 py-1.5 bg-[#0d1117] border-b border-[#30363d] grid grid-cols-3 gap-1 text-xs">
+        {[
+          { id: 'question', label: 'Question' },
+          { id: 'code', label: 'Code' },
+          { id: 'tests', label: `Tests (${testCases.length})` },
+        ].map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => {
+              setMobilePane(item.id);
+              if (item.id === 'question') setIsPromptMinimized(false);
+              if (item.id === 'tests') setIsRightPaneMinimized(false);
+            }}
+            className={`py-1 rounded-md font-semibold transition-colors ${
+              mobilePane === item.id
+                ? 'bg-[#21262d] text-[#ffa116] border border-[#30363d]'
+                : 'text-[#8b949e] hover:text-white'
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Main Workspace Split */}
+      <div className="flex-1 flex overflow-hidden">
+        {!isPromptMinimized && (
+          <div className={mobilePane === 'question' ? 'flex w-full md:w-auto h-full shrink-0 [&>*:first-child]:w-full md:[&>*:first-child]:w-auto' : 'hidden md:flex h-full shrink-0'}>
+            <PythonQuestionPane
+              selectedProblem={selectedProblem}
+              width={promptPaneWidth}
+              isDragging={isDraggingPrompt}
+              onMinimize={() => setIsPromptMinimized(true)}
+            />
+            <div
+              onMouseDown={handlePromptDragStart}
+              onDoubleClick={resetPromptWidth}
+              className={`hidden md:flex w-1.5 h-full shrink-0 cursor-col-resize items-center justify-center group transition-colors ${
+                isDraggingPrompt ? 'bg-[#58a6ff]' : 'bg-[#0d1117] hover:bg-[#58a6ff]/70'
+              }`}
+              title="Drag to resize Question panel (double-click to reset)"
+            >
+              <div className="w-0.5 h-8 rounded-full bg-[#30363d] group-hover:bg-[#0d1117] transition-colors" />
+            </div>
+          </div>
+        )}
+
+        {/* Python Code Editor */}
+        <div className={`${mobilePane === 'code' ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 h-full overflow-hidden flex-col`}>
+          <div className="px-3 py-1.5 bg-[#161b22] text-[11px] font-mono text-[#8b949e] border-b border-[#30363d] flex items-center justify-between">
+            <div className="flex items-center gap-2 min-w-0">
+              {isPromptMinimized && (
+                <button
+                  type="button"
+                  onClick={() => setIsPromptMinimized(false)}
+                  className="hidden md:flex items-center gap-1 px-2 py-0.5 rounded bg-[#21262d] hover:bg-[#30363d] text-[#58a6ff] border border-[#30363d] text-[11px] font-sans font-semibold transition-colors shrink-0"
+                  title="Show Question panel while coding"
+                >
+                  <PanelLeftOpen size={12} />
+                  <span>Question</span>
+                </button>
+              )}
+              <span className="text-[#c9d1d9] font-medium">solution.py</span>
+              <span className="text-[#484f58]">•</span>
+              <span className="text-[#58a6ff] truncate">
+                {activeLevel === 'draft' && 'Restored Draft (Auto-Saved)'}
+                {activeLevel === 'level3' && 'Level 3: Blank Canvas Recall'}
+                {activeLevel === 'level2' && 'Level 2: Step-by-Step Scaffold'}
+                {activeLevel === 'level1' && 'Level 1: Faded Blanks Invariants'}
+                {activeLevel === 'vault' && 'Personal Code Vault (Passing Version)'}
+                {activeLevel === 'optimal' && 'Optimal Reference Solution'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-[#8b949e]">Python 3.12</span>
+              {isRightPaneMinimized && (
+                <button
+                  type="button"
+                  onClick={() => setIsRightPaneMinimized(false)}
+                  className="hidden md:flex items-center gap-1 px-2 py-0.5 rounded bg-[#21262d] hover:bg-[#30363d] text-[#ffa116] border border-[#30363d] text-[11px] font-sans font-semibold transition-colors"
+                  title="Expand Test Cases panel"
+                >
+                  <PanelRightOpen size={12} />
+                  <span>Tests ({testCases.length})</span>
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="flex-1 overflow-auto bg-[#0d1117]">
+            <CodeMirror
+              value={code}
+              onChange={(val) => setSandboxCode(val)}
+              extensions={cmExtensions}
+              theme={oneDark}
+              height="100%"
+              basicSetup={{
+                lineNumbers: true,
+                autocompletion: true,
+                bracketMatching: true,
+                closeBrackets: true,
+                foldGutter: true,
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Right Test Cases / Results */}
+        {!isRightPaneMinimized && (
+          <div className={mobilePane === 'tests' ? 'flex w-full md:w-auto h-full shrink-0 [&>*:last-child]:w-full md:[&>*:last-child]:w-auto' : 'hidden md:flex h-full shrink-0'}>
+            <div
+              onMouseDown={handleRightDragStart}
+              onDoubleClick={resetRightWidth}
+              className={`hidden md:flex w-1.5 h-full shrink-0 cursor-col-resize items-center justify-center group transition-colors border-l border-[#30363d] ${
+                isDraggingPane ? 'bg-[#ffa116]' : 'bg-[#0d1117] hover:bg-[#ffa116]/70'
+              }`}
+              title="Drag to resize Test Cases panel (double-click to reset)"
+            >
+              <div className="w-0.5 h-8 rounded-full bg-[#30363d] group-hover:bg-[#0d1117] transition-colors" />
+            </div>
+
+            <PythonTestCasesPane
+              width={rightPaneWidth}
+              isDragging={isDraggingPane}
+              onMinimize={() => setIsRightPaneMinimized(true)}
+              onScroll={onScroll}
+              activeSideTab={activeSideTab}
+              setActiveSideTab={setActiveSideTab}
+              testCases={testCases}
+              builtinCount={selectedProblem?.test_cases?.length || 0}
+              selectedCaseIdx={selectedCaseIdx}
+              setSelectedCaseIdx={setSelectedCaseIdx}
+              onRunAll={handleRunAll}
+              isRunning={isRunning}
+              sandboxResults={sandboxResults}
+              onAddCustomCase={handleAddCustomCase}
+              onRemoveCustomCase={handleRemoveCustomCase}
+              onDebugCase={handleDryRunCase}
+              initialParamValues={initialParamValues}
+              initialInputStr={initialInputStr}
+              initialExpectedStr={initialExpectedStr}
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

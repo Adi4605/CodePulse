@@ -1,0 +1,142 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    background-color: #0d1117;
+    color: #e6edf3;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+/* Custom Sleek Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #30363d;
+  border-radius: 9999px;
+  transition: background 0.2s ease;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #8b949e;
+}
+
+/* LeetCode Difficulty Badges */
+.lc-tag-easy {
+  color: #00b8a3;
+  background-color: rgba(0, 184, 163, 0.12);
+  border: 1px solid rgba(0, 184, 163, 0.28);
+}
+
+.lc-tag-medium {
+  color: #ffc01e;
+  background-color: rgba(255, 192, 30, 0.12);
+  border: 1px solid rgba(255, 192, 30, 0.28);
+}
+
+.lc-tag-hard {
+  color: #ff375f;
+  background-color: rgba(255, 55, 95, 0.12);
+  border: 1px solid rgba(255, 55, 95, 0.28);
+}
+
+/* GitHub Style Surfaces & Buttons */
+.gh-card {
+  background-color: #161b22;
+  border: 1px solid #30363d;
+}
+
+.gh-panel {
+  background-color: #0d1117;
+  border: 1px solid #30363d;
+}
+
+.gh-btn-primary {
+  background-color: #238636;
+  color: #ffffff;
+  border: 1px solid rgba(240, 246, 252, 0.1);
+  transition: all 0.12s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.gh-btn-primary:hover {
+  background-color: #2ea043;
+}
+.gh-btn-primary:active {
+  background-color: #268939;
+  transform: scale(0.98);
+}
+
+.gh-btn-secondary {
+  background-color: #21262d;
+  color: #c9d1d9;
+  border: 1px solid #30363d;
+  transition: all 0.12s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.gh-btn-secondary:hover {
+  background-color: #30363d;
+  border-color: #8b949e;
+  color: #ffffff;
+}
+.gh-btn-secondary:active {
+  transform: scale(0.98);
+}
+
+.lc-btn-orange {
+  background-color: #ffa116;
+  color: #1a1a1a;
+  font-weight: 700;
+  transition: all 0.12s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.lc-btn-orange:hover {
+  background-color: #ffaa2c;
+  color: #000000;
+}
+.lc-btn-orange:active {
+  transform: scale(0.98);
+}
+
+/* Delightful Micro-Animations */
+@keyframes wiggle {
+  0%, 100% { transform: rotate(-5deg); }
+  50% { transform: rotate(5deg); }
+}
+
+@keyframes float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+
+@keyframes pop-in {
+  0% { transform: scale(0.95); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+.animate-wiggle {
+  animation: wiggle 0.6s ease-in-out infinite;
+}
+
+.animate-float {
+  animation: float 3s ease-in-out infinite;
+}
+
+.animate-pop {
+  animation: pop-in 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.interactive-btn {
+  transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.interactive-btn:hover {
+  transform: translateY(-1px);
+}
+.interactive-btn:active {
+  transform: scale(0.97);
+}

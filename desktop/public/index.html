@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OpenCam Desktop Control Center</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+  <div class="app-layout">
+    <!-- Top Navigation Header -->
+    <header class="app-header">
+      <div class="header-left">
+        <div class="brand">
+          <div class="brand-logo">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+              <circle cx="12" cy="13" r="4"/>
+            </svg>
+          </div>
+          <div class="brand-title">
+            <h1>OpenCam</h1>
+            <span class="version-tag">v1.0.0</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="header-status">
+        <div class="status-indicator disconnected" id="statusIndicator">
+          <span class="pulse-dot"></span>
+          <span id="statusText">Waiting for Mobile Phone...</span>
+        </div>
+      </div>
+
+      <div class="header-right">
+        <button id="firewallBtn" class="btn btn-secondary" title="Fix Windows Firewall Port 8080">
+          <svg class="btn-icon" viewBox="0 0 24 24"><path fill="currentColor" d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8subscriptionz"/></svg>
+          <span>Unblock Firewall</span>
+        </button>
+
+        <button id="adbBtn" class="btn btn-primary" title="Auto-Download & Activate Android USB Wired Mode">
+          <svg class="btn-icon" viewBox="0 0 24 24"><path fill="currentColor" d="M15 9H9v6h6V9zm-2 4h-2v-2h2v2zm6-4v6c0 1.1-.9 2-2 2h-1v2h-2v-2H10v2H8v-2H7c-1.1 0-2-.9-2-2V9c0-1.1.9-2 2-2h1V5c0-1.1.9-2 2-2h4c1.1 0 2 .9 2 2v2h1c1.1 0 2 .9 2 2zm-4-4h-4v2h4V5z"/></svg>
+          <span>Setup USB Wired</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="app-body">
+      <!-- Left Panel: Connection & Setup -->
+      <aside class="sidebar sidebar-left">
+        <div class="card pairing-card">
+          <div class="card-header">
+            <h3>📱 Connect Mobile Phone</h3>
+            <span class="badge badge-cyan">Wi-Fi, 5G & USB</span>
+          </div>
+          <div class="card-body">
+            <div class="connection-mode-tabs">
+              <button id="modeWifiBtn" class="mode-tab active">Local Wi-Fi</button>
+              <button id="modeCloudBtn" class="mode-tab">🌐 Cloud Link (Campus Wi-Fi / 5G)</button>
+            </div>
+
+            <div class="ip-selector-box" id="ipSelectorBox">
+              <label for="ipSelect">Select PC Network IP</label>
+              <select id="ipSelect" class="styled-select">
+                <!-- Dynamically populated -->
+              </select>
+            </div>
+
+            <div class="qr-container">
+              <img id="qrImage" src="" alt="Pairing QR Code">
+              <div class="qr-overlay" id="qrOverlay">Generating QR...</div>
+            </div>
+
+            <div class="url-box">
+              <label id="urlBoxLabel">Mobile App URL</label>
+              <div class="url-input-group">
+                <input type="text" id="mobileUrlInput" readonly value="http://localhost:8080/mobile/">
+                <button id="copyUrlBtn" class="btn-icon-only" title="Copy URL">
+                  <svg viewBox="0 0 24 24"><path fill="currentColor" d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="virtualcam-box">
+              <label>Virtual Camera Stream URL (OBS / DirectShow)</label>
+              <div class="url-input-group">
+                <input type="text" id="vcamUrlInput" readonly value="http://localhost:8080/live/mjpeg">
+                <button id="copyVcamBtn" class="btn-icon-only" title="Copy Stream URL">
+                  <svg viewBox="0 0 24 24"><path fill="currentColor" d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card net-card">
+          <div class="card-header">
+            <h3>🌐 Network Interfaces</h3>
+          </div>
+          <div class="card-body">
+            <div id="interfaceList" class="interface-list">
+              <!-- Dynamically populated -->
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Center Panel: Video Viewport & Stats -->
+      <section class="viewport-section">
+        <div class="video-container">
+          <video id="remoteVideo" autoplay playsinline></video>
+          <img id="fallbackImg" style="display:none;" alt="Live Fallback Stream">
+
+          <!-- Viewport Watermark / Empty State -->
+          <div class="video-placeholder" id="videoPlaceholder">
+            <div class="placeholder-icon">
+              <svg viewBox="0 0 24 24"><path fill="currentColor" d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/></svg>
+            </div>
+            <h2>No Video Stream Detected</h2>
+            <p>Scan the QR Code on your mobile phone or click "🌐 Cloud Link" to stream over 5G / Campus Wi-Fi.</p>
+          </div>
+        </div>
+
+        <!-- Telemetry Stats Bar -->
+        <div class="metrics-bar">
+          <div class="metric-item">
+            <span class="metric-label">Resolution</span>
+            <span class="metric-value" id="valRes">0 x 0</span>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label">Framerate</span>
+            <span class="metric-value" id="valFps">0 FPS</span>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label">Latency</span>
+            <span class="metric-value" id="valLatency">&lt; 30 ms</span>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label">Protocol</span>
+            <span class="metric-value" id="valProtocol">WebRTC (H.264)</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Panel: Remote Camera Controls -->
+      <aside class="sidebar sidebar-right">
+        <div class="card control-card">
+          <div class="card-header">
+            <h3>🎮 Remote Camera Controls</h3>
+          </div>
+          <div class="card-body">
+            <div class="control-grid">
+              <button id="pcTorchBtn" class="control-tile" disabled>
+                <div class="tile-icon">⚡</div>
+                <span>Flashlight</span>
+              </button>
+              
+              <button id="pcFlipBtn" class="control-tile" disabled>
+                <div class="tile-icon">🔄</div>
+                <span>Flip Camera</span>
+              </button>
+            </div>
+
+            <div class="control-group">
+              <label>Optical / Digital Zoom</label>
+              <div class="slider-box">
+                <input type="range" id="pcZoomSlider" min="1" max="5" step="0.1" value="1" disabled>
+                <span id="pcZoomVal" class="slider-val">1.0x</span>
+              </div>
+            </div>
+
+            <div class="control-group">
+              <label>Target Quality</label>
+              <select id="pcQualitySelect" class="styled-select" disabled>
+                <option value="4k">4K Ultra HD (3840x2160)</option>
+                <option value="1080p" selected>1080p Full HD (1920x1080)</option>
+                <option value="720p">720p HD (1280x720)</option>
+              </select>
+            </div>
+
+            <div class="instructions-box">
+              <h4>🎯 How to use in Zoom / Teams / OBS</h4>
+              <ol>
+                <li>Open Zoom, Microsoft Teams, Discord, or OBS Studio.</li>
+                <li>Go to <strong>Settings &gt; Video</strong>.</li>
+                <li>Select <strong>OpenCam Virtual Camera</strong> or add a <strong>Browser Source</strong> with URL <code>http://localhost:8080/live/mjpeg</code>.</li>
+              </ol>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script src="js/app.js"></script>
+</body>
+</html>

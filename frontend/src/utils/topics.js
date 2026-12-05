@@ -1,0 +1,31 @@
+export const TOPIC_NAMES = {
+  day1: 'Arrays & Hashing',
+  day2: 'Two Pointers & Strings',
+  day3: 'Sliding Window & Prefix Sum',
+  day4: 'Intervals & Sorting',
+  day5: 'Binary Search',
+  day6: 'Stack & Monotonic Stack',
+  day7: 'Linked Lists',
+  day8: 'Heaps & Priority Queues',
+  day9: 'Binary Trees & BST',
+  day10: 'Graphs on Grids',
+  day11: 'Graphs & Topological Sort',
+  day12: 'Greedy & Backtracking',
+  day13: 'Dynamic Programming',
+};
+
+export const TOPIC_LIST = [
+  { value: 'day1', label: 'Arrays & Hashing' },
+  { value: 'day2', label: 'Two Pointers & Strings' },
+  { value: 'day3', label: 'Sliding Window & Prefix Sum' },
+  { value: 'day4', label: 'Intervals & Sorting' },
+  { value: 'day5', label: 'Binary Search' },
+  { value: 'day6', label: 'Stack & Monotonic Stack' },
+  { value: 'day7', label: 'Linked Lists' },
+  { value: 'day8', label: 'Heaps & Priority Queues' },
+  { value: 'day9', label: 'Binary Trees & BST' },
+  { value: 'day10', label: 'Graphs on Grids' },
+  { value: 'day11', label: 'Graphs & Topological Sort' },
+  { value: 'day12', label: 'Greedy & Backtracking' },
+  { value: 'day13', label: 'Dynamic Programming' },
+];

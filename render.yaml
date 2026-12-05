@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: codepulse-arena
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    disk:
+      name: codepulse-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: CODEPULSE_SECRET_KEY
+        generateValue: true
+      - key: CODEPULSE_DB_PATH
+        value: /data/codepulse.db
+      - key: CODEPULSE_COOKIE_SECURE
+        value: "true"

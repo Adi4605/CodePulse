@@ -1,0 +1,105 @@
+import axios from 'axios';
+
+const AUTH_TOKEN_KEY = 'cp_auth_token_v1';
+
+export function getAuthToken() {
+  try {
+    return window.localStorage.getItem(AUTH_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setAuthToken(token) {
+  try {
+    if (token) {
+      window.localStorage.setItem(AUTH_TOKEN_KEY, token);
+    } else {
+      window.localStorage.removeItem(AUTH_TOKEN_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+let _onUnauthorized = null;
+
+export function setUnauthorizedHandler(fn) {
+  _onUnauthorized = fn;
+}
+
+const api = axios.create({ baseURL: '/api', withCredentials: true });
+
+api.interceptors.request.use((config) => {
+  const token = getAuthToken();
+  if (token) {
+    config.headers = config.headers || {};
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
+
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const status = error?.response?.status;
+    const reqUrl = String(error?.config?.url || '');
+    const isAuthAttempt =
+      reqUrl.includes('/auth/login') ||
+      reqUrl.includes('/auth/register') ||
+      reqUrl.includes('/auth/reset-password');
+    if (status === 401 && !isAuthAttempt && getAuthToken()) {
+      setAuthToken('');
+      if (typeof _onUnauthorized === 'function') {
+        _onUnauthorized();
+      }
+    }
+    return Promise.reject(error);
+  }
+);
+
+// Auth, Sync & Cloud Backup Endpoints
+export const registerAccount = (data) => api.post('/auth/register', data);
+export const loginAccount = (data) => api.post('/auth/login', data);
+export const logoutAccount = () => api.post('/auth/logout');
+export const fetchCurrentUser = () => api.get('/auth/me');
+export const saveWorkspaceState = (state) => api.put('/auth/workspace', { state });
+export const syncGuestWorkspace = (guestData) => api.post('/auth/sync', guestData);
+export const changeAccountPassword = (data) => api.post('/auth/password', data);
+export const generateRecoveryKey = () => api.post('/auth/recovery-key');
+export const resetPasswordWithRecovery = (data) => api.post('/auth/reset-password', data);
+export const exportAccountBackup = () => api.get('/account/export');
+export const importAccountBackup = (backup) => api.post('/account/import', { backup });
+
+// Python DSA Endpoints
+export const getDays = () => api.get('/days');
+export const updateStatus = (id, status) => api.patch(`/problems/${id}/status`, { status });
+export const traceRun = (data) => api.post('/trace', data);
+export const runCode = (data) => api.post('/run-code', data);
+export const addProblem = (data) => api.post('/problems', data);
+export const searchPlatformQuestions = (platform = 'all', q = '', limit = 24) =>
+  api.get('/platforms/search', { params: { platform, q, limit } });
+export const fetchPlatformQuestion = (platform, query) =>
+  api.post('/platforms/fetch', { platform, query });
+
+// SQL Mastery Studio Endpoints
+export const getSqlCurriculum = () => api.get('/sql/curriculum');
+export const getSqlSchema = () => api.get('/sql/schema');
+export const runSqlQuery = (data) => api.post('/sql/run', data);
+export const updateSqlStatus = (id, status) => api.patch(`/sql/questions/${id}/status`, { status });
+
+// Spaced Repetition & Retention Endpoints
+export const recordReview = (data) => api.post('/retention/review', data);
+export const scheduleRevision = (data) => api.post('/retention/schedule', data);
+export const getDueReviews = () => api.get('/retention/due');
+export const getRetentionStats = () => api.get('/retention/stats');
+export const getPatternAnchor = (pattern) => api.get(`/anchors/${encodeURIComponent(pattern)}`);
+export const getQuizSprint = () => api.get('/quiz/sprint');
+
+// Personal Code Vault & Notes Endpoints
+export const saveUserSolution = (data) => api.post('/solutions/save', data);
+export const getUserSolution = (id) => api.get(`/solutions/${id}`);
+export const saveUserNote = (data) => api.post('/notes/save', data);
+export const getUserNote = (id) => api.get(`/notes/${id}`);
+
+export default api;

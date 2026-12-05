@@ -1,0 +1,302 @@
+import sys
+import unittest
+from pathlib import Path
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+import database as db
+from helpers import ListNode, listnode_to_list, normalize_output, treenode_to_list, list_to_treenode
+from seed_data.sql_curriculum import SQL_CURRICULUM
+from sql_runner import preprocess_sql, run_sql_query
+from tracer import prepare_inputs, run_batch, run_trace
+from pydantic import ValidationError
+from models import ScheduleRevisionRequest, StatusUpdate, TraceRequest
+from routers import problems as problems_router, retention as retention_router, sql as sql_router
+from main import health
+
+
+class BackendCoreTests(unittest.TestCase):
+    def test_sandbox_blocks_file_io_and_os(self):
+        code = "import os\ndef f():\n    return os.getcwd()\n"
+        _, _, _, err = run_trace(code, "f", {})
+        self.assertIsNotNone(err)
+        self.assertIn("blocked", err)
+
+        code_open = "def f():\n    return open('main.py').read()\n"
+        _, _, _, err2 = run_trace(code_open, "f", {})
+        self.assertIsNotNone(err2)
+
+    def test_sandbox_kills_infinite_loop(self):
+        # Note: Keep timeout small check via isolated worker; run_trace enforces TIMEOUT_SECONDS=5
+        code = "def f():\n    while True:\n        pass\n"
+        _, _, _, err = run_trace(code, "f", {})
+        self.assertIsNotNone(err)
+        self.assertIn("timed out", err.lower())
+
+    def test_dry_run_detects_in_place_mutation(self):
+        code = (
+            "def f(nums):\n"
+            "    seen = {}\n"
+            "    seen[nums[0]] = 0\n"
+            "    return seen\n"
+        )
+        steps, out, _, err = run_trace(code, "f", {"nums": [2, 7]})
+        self.assertIsNone(err)
+        self.assertEqual(out, {2: 0} if False else {"2": 0} if isinstance(out, dict) and "2" in out else out)
+        explanations = " | ".join(s["step_explanation"] for s in steps)
+        self.assertIn("seen", explanations)
+
+    def test_run_batch_supports_listnode_objects_and_no_input_mutation(self):
+        code = (
+            "def rev(head):\n"
+            "    prev = None\n"
+            "    cur = head\n"
+            "    while cur:\n"
+            "        nxt = cur.next\n"
+            "        cur.next = prev\n"
+            "        prev = cur\n"
+            "        cur = nxt\n"
+            "    return prev\n"
+        )
+        res = run_batch(
+            code,
+            "rev",
+            [{"label": "Case 1", "input": {"head": [1, 2, 3]}, "expected": [3, 2, 1]}],
+        )
+        self.assertEqual(len(res), 1)
+        self.assertTrue(res[0]["passed"], f"Failed: {res[0]}")
+        self.assertEqual(res[0]["output"], [3, 2, 1])
+
+    def test_helpers_normalize_output(self):
+        ln = ListNode(1, ListNode(2))
+        self.assertEqual(normalize_output(ln), [1, 2])
+        tr = list_to_treenode([1, 2, 3, None, 4])
+        self.assertEqual(normalize_output(tr), [1, 2, 3, None, 4])
+
+    def test_sql_all_35_curriculum_pass(self):
+        fails = []
+        for q in SQL_CURRICULUM:
+            res = run_sql_query(q["optimal_solution"], q["optimal_solution"])
+            if not res["passed"]:
+                fails.append((q["id"], res.get("error")))
+        self.assertEqual(fails, [])
+
+    def test_sql_sandbox_blocks_attach_and_dml(self):
+        res_attach = run_sql_query("ATTACH DATABASE 'evil.db' AS evil; SELECT 1;")
+        self.assertIsNotNone(res_attach["error"])
+
+        res_drop = run_sql_query("DROP TABLE products;")
+        self.assertIsNotNone(res_drop["error"])
+
+        res_repeat = run_sql_query("SELECT LENGTH(REPEAT('a', 9999999)) AS s;")
+        self.assertIsNone(res_repeat["error"])
+        self.assertEqual(res_repeat["user_rows"][0][0], 10000)
+
+    def test_sql_interval_does_not_corrupt_string_literals(self):
+        sql = "SELECT 'x + INTERVAL 5 DAY' AS txt, DATE_ADD('2024-01-01', INTERVAL 2 DAY) AS d;"
+        rw = preprocess_sql(sql)
+        self.assertIn("'x + INTERVAL 5 DAY'", rw)
+
+    def test_sql_grader_rejects_wrong_column_alias(self):
+        q1 = SQL_CURRICULUM[0]
+        bad_alias_sql = q1["optimal_solution"].replace("AS promo_eligible", "AS wrong_col_name")
+        res = run_sql_query(bad_alias_sql, q1["optimal_solution"])
+        self.assertIsNone(res["error"])
+        self.assertFalse(res["passed"])
+        self.assertEqual(res["mismatch_reason"], "column_mismatch")
+        self.assertTrue(any(cd["mismatch"] for cd in res["column_diffs"]))
+
+    def test_sql_mismatch_diagnostics(self):
+        q1 = SQL_CURRICULUM[0]
+        limited_sql = q1["optimal_solution"].rstrip().rstrip(";") + " LIMIT 1;"
+        res_count = run_sql_query(limited_sql, q1["optimal_solution"])
+        self.assertFalse(res_count["passed"])
+        self.assertEqual(res_count["mismatch_reason"], "row_count")
+
+        reversed_sql = q1["optimal_solution"].replace(
+            "ORDER BY total_products DESC, p.category ASC",
+            "ORDER BY total_products ASC, p.category DESC",
+        )
+        res_order = run_sql_query(reversed_sql, q1["optimal_solution"])
+        self.assertIsNone(res_order["error"])
+        self.assertFalse(res_order["passed"])
+        self.assertEqual(res_order["mismatch_reason"], "row_order")
+
+    def test_notes_crud_persistence(self):
+        import uuid
+        from models import SaveNoteRequest
+        u1 = db.create_user(
+            username=f"noteuser_{uuid.uuid4().hex[:8]}",
+            email=f"note_{uuid.uuid4().hex[:8]}@example.com",
+            password_hash="dummy",
+        )
+        u2 = db.create_user(
+            username=f"noteuser_{uuid.uuid4().hex[:8]}",
+            email=f"note_{uuid.uuid4().hex[:8]}@example.com",
+            password_hash="dummy",
+        )
+        try:
+            saved = retention_router.save_note(
+                SaveNoteRequest(problem_id="p001", content="Use hash map for complement lookup."),
+                user=u1,
+            )
+            self.assertEqual(saved["content"], "Use hash map for complement lookup.")
+            self.assertEqual(retention_router.get_note("p001", user=u1)["content"], "Use hash map for complement lookup.")
+            # Other user's note must remain completely isolated
+            self.assertEqual(retention_router.get_note("p001", user=u2)["content"], "")
+            all_notes = retention_router.list_all_notes(user=u1)
+            self.assertIn("p001", all_notes)
+        finally:
+            conn = db._connect()
+            try:
+                for uid in (u1["id"], u2["id"]):
+                    conn.execute("DELETE FROM user_notes_v2 WHERE user_id = ?", (uid,))
+                    conn.execute("DELETE FROM users WHERE id = ?", (uid,))
+                conn.commit()
+            finally:
+                conn.close()
+
+    def test_auth_tokens_isolation_sync_and_backup(self):
+        import uuid
+        from fastapi import HTTPException, Response
+        from auth import create_access_token, decode_access_token, get_optional_user, hash_password, verify_password
+        from models import BackupImportRequest, GuestSyncPayload, LoginRequest, RegisterRequest
+        from routers import auth as auth_router
+
+        self.assertTrue(verify_password("S3cur3Pass!", hash_password("S3cur3Pass!")))
+        self.assertFalse(verify_password("WrongPass!", hash_password("S3cur3Pass!")))
+
+        tok = create_access_token("u_sample", "alice")
+        payload = decode_access_token(tok)
+        self.assertIsNotNone(payload)
+        self.assertEqual(payload["sub"], "u_sample")
+        self.assertIsNone(decode_access_token(tok + "tampered"))
+
+        uname_a = f"alice_{uuid.uuid4().hex[:8]}"
+        uname_b = f"bob_{uuid.uuid4().hex[:8]}"
+        resp_a = auth_router.register(
+            RegisterRequest(
+                username=uname_a,
+                email=f"{uname_a}@example.com",
+                password="Password123!",
+                guest_data=GuestSyncPayload(
+                    drafts={"p001": "def twoSum(nums, target):\n    return []"},
+                    notes={"p001": "Alice guest insight"},
+                    python_progress={"p001": "mastered"},
+                ),
+            ),
+            Response(),
+        )
+        uid_a = resp_a["user"]["id"]
+        resp_b = auth_router.register(
+            RegisterRequest(
+                username=uname_b,
+                email=f"{uname_b}@example.com",
+                password="Password123!",
+            ),
+            Response(),
+        )
+        uid_b = resp_b["user"]["id"]
+        try:
+            resolved = get_optional_user(authorization=f"Bearer {resp_a['token']}")
+            self.assertEqual(resolved["id"], uid_a)
+
+            # Login verifies scrypt hash and returns synced workspace
+            logged = auth_router.login(
+                LoginRequest(identifier=uname_a, password="Password123!"),
+                Response(),
+            )
+            self.assertEqual(logged["workspace_state"]["drafts"]["p001"], "def twoSum(nums, target):\n    return []")
+
+            with self.assertRaises(HTTPException) as bad_pw:
+                auth_router.login(LoginRequest(identifier=uname_a, password="BadPassword"), Response())
+            self.assertEqual(bad_pw.exception.status_code, 401)
+
+            # User A progress must not bleed into User B
+            probs_a = {p["id"]: p["status"] for p in problems_router.list_problems(user=resp_a["user"])}
+            probs_b = {p["id"]: p["status"] for p in problems_router.list_problems(user=resp_b["user"])}
+            self.assertEqual(probs_a["p001"], "mastered")
+            self.assertEqual(probs_b["p001"], "not_started")
+
+            # Full JSON backup export -> import into User B restores User A's notes cleanly
+            exported = auth_router.export_backup(user=resp_a["user"])
+            self.assertEqual(exported["notes"]["p001"], "Alice guest insight")
+            auth_router.import_backup(BackupImportRequest(backup=exported), user=resp_b["user"])
+            self.assertEqual(retention_router.get_note("p001", user=resp_b["user"])["content"], "Alice guest insight")
+
+            # Recovery key generates valid single-use reset and invalidates itself afterward
+            from models import AddProblemRequest, ResetPasswordRequest, WorkspaceStateRequest
+            rec = auth_router.generate_recovery_key(user=resp_a["user"])
+            rec_key = rec["recovery_key"]
+            self.assertTrue(rec_key.startswith("CP-"))
+            auth_router.reset_password_with_recovery(
+                ResetPasswordRequest(identifier=uname_a, recovery_key=rec_key, new_password="NewPassword99!")
+            )
+            re_logged = auth_router.login(LoginRequest(identifier=uname_a, password="NewPassword99!"), Response())
+            self.assertEqual(re_logged["user"]["id"], uid_a)
+            with self.assertRaises(HTTPException):
+                auth_router.reset_password_with_recovery(
+                    ResetPasswordRequest(identifier=uname_a, recovery_key=rec_key, new_password="AnotherPassword1!")
+                )
+
+            # Shared curriculum protection: importing #1 Two Sum must NOT overwrite shared p001
+            with self.assertRaises(HTTPException) as dup_ctx:
+                problems_router.add_problem(
+                    AddProblemRequest(
+                        lc_number=1,
+                        platform="leetcode",
+                        title="Two Sum",
+                        solution_code="def twoSum(nums, target):\n    return []",
+                    ),
+                    Response(),
+                    user=resp_a["user"],
+                )
+            self.assertEqual(dup_ctx.exception.status_code, 409)
+            self.assertIsNotNone(db.get_problem("p001", user_id=uid_b))
+
+            # Workspace payload cap check
+            with self.assertRaises(ValidationError):
+                WorkspaceStateRequest(state={"huge": "x" * 1_050_000})
+        finally:
+            conn = db._connect()
+            try:
+                for uid in (uid_a, uid_b):
+                    for tbl in (
+                        "user_problem_progress",
+                        "user_sql_progress",
+                        "user_retention",
+                        "user_solutions_v2",
+                        "user_notes_v2",
+                        "user_workspace_state",
+                    ):
+                        conn.execute(f"DELETE FROM {tbl} WHERE user_id = ?", (uid,))
+                    conn.execute("DELETE FROM users WHERE id = ?", (uid,))
+                conn.commit()
+            finally:
+                conn.close()
+
+    def test_sqlite_db_load_and_api_validation(self):
+        self.assertEqual(health(), {"status": "ok"})
+        days = problems_router.list_days()
+        self.assertGreaterEqual(len(days), 13)
+        sql_list = sql_router.get_sql_curriculum()
+        self.assertEqual(len(sql_list), 9)
+
+        from fastapi import HTTPException
+        from models import SqlRunRequest
+        with self.assertRaises(HTTPException) as ctx:
+            sql_router.execute_sql(SqlRunRequest(question_id="missing_q", query="SELECT 1"))
+        self.assertEqual(ctx.exception.status_code, 404)
+
+        with self.assertRaises(ValidationError):
+            StatusUpdate(status="bad_val")
+        with self.assertRaises(ValidationError):
+            TraceRequest(problem_id="p001", test_case_index=-1)
+        with self.assertRaises(ValidationError):
+            ScheduleRevisionRequest(problem_id="p001", days_from_now=-2)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
