@@ -7,6 +7,7 @@ import Modal from '../Common/Modal';
 export default function QuickReviseModal() {
   const isQuickReviseOpen = useAppStore((s) => s.isQuickReviseOpen);
   const closeQuickRevise = useAppStore((s) => s.closeQuickRevise);
+  const quickReviseInitialQuery = useAppStore((s) => s.quickReviseInitialQuery);
   const days = useAppStore((s) => s.days);
   const sqlPhases = useAppStore((s) => s.sqlPhases);
   const selectProblem = useAppStore((s) => s.selectProblem);
@@ -16,7 +17,7 @@ export default function QuickReviseModal() {
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const setSqlActiveTab = useAppStore((s) => s.setSqlActiveTab);
 
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(() => quickReviseInitialQuery || '');
   const [scheduledId, setScheduledId] = useState(null);
 
   // Aggregate all problems

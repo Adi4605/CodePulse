@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from routers import auth, problems, retention, sql
+from routers import auth, interview, problems, retention, sql
 
 app = FastAPI(title="CodePulse API", version="2.2.0")
 
@@ -31,6 +31,7 @@ app.add_middleware(
 )
 
 app.include_router(auth.router, prefix="/api")
+app.include_router(interview.router, prefix="/api")
 app.include_router(problems.router, prefix="/api")
 app.include_router(sql.router, prefix="/api")
 app.include_router(retention.router, prefix="/api")

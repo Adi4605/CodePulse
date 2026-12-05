@@ -115,7 +115,7 @@ class GuestSyncPayload(BaseModel):
     editor_prefs: dict = Field(default_factory=dict)
     last_problem_id: Optional[str] = None
     last_sql_id: Optional[str] = None
-    mode: Literal["python", "sql"] = "python"
+    mode: Literal["python", "sql", "interview"] = "python"
     python_progress: dict[str, str] = Field(default_factory=dict)
     sql_progress: dict[str, str] = Field(default_factory=dict)
     notes: dict[str, str] = Field(default_factory=dict)
@@ -171,4 +171,44 @@ class BackupImportRequest(BaseModel):
             raise ValueError("Too many notes in backup (max 500).")
         if len(self.backup.get("solutions") or {}) > 500:
             raise ValueError("Too many saved solutions in backup (max 500).")
+        if len(self.backup.get("mock_interviews") or []) > 100:
+            raise ValueError("Too many mock interviews in backup (max 100).")
         return self
+
+
+class ResumeParseRequest(BaseModel):
+    resume_text: str = Field(default="", max_length=25_000)
+    resume_pdf_base64: str = Field(default="", max_length=4_500_000)
+    filename: str = Field(default="", max_length=160)
+
+
+class InterviewTestKeyRequest(BaseModel):
+    provider: Literal["gemini", "openai", "groq"] = "gemini"
+    model: Optional[str] = Field(default=None, max_length=80)
+
+
+class InterviewStartRequest(BaseModel):
+    provider: Literal["gemini", "openai", "groq"] = "gemini"
+    model: Optional[str] = Field(default=None, max_length=80)
+    target_role: str = Field(default="Backend / SDE-1", min_length=2, max_length=80)
+    interview_type: Literal["resume_deep_dive", "technical_mixed", "behavioral_system"] = "resume_deep_dive"
+    max_turns: int = Field(default=6, ge=3, le=12)
+    resume_text: Optional[str] = Field(default=None, max_length=20_000)
+    resume_skills: list[str] = Field(default_factory=list)
+
+
+class InterviewTurnRequest(BaseModel):
+    provider: Literal["gemini", "openai", "groq"] = "gemini"
+    model: Optional[str] = Field(default=None, max_length=80)
+    interview_id: Optional[str] = Field(default=None, max_length=64)
+    answer: str = Field(..., min_length=1, max_length=6000)
+    code_context: str = Field(default="", max_length=10_000)
+    # Ephemeral state fallback when running without an account login
+    ephemeral_session: Optional[dict] = None
+
+
+class InterviewFinishRequest(BaseModel):
+    provider: Literal["gemini", "openai", "groq"] = "gemini"
+    model: Optional[str] = Field(default=None, max_length=80)
+    interview_id: Optional[str] = Field(default=None, max_length=64)
+    ephemeral_session: Optional[dict] = None

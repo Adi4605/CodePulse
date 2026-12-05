@@ -297,6 +297,134 @@ class BackendCoreTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             ScheduleRevisionRequest(problem_id="p001", days_from_now=-2)
 
+    def test_resume_parser_and_interview_flow(self):
+        import json
+        import uuid
+        from unittest.mock import patch
+        from models import (
+            InterviewFinishRequest,
+            InterviewStartRequest,
+            InterviewTurnRequest,
+            ResumeParseRequest,
+        )
+        from routers import interview as interview_router
+        from resume_parser import analyze_resume_text
+
+        sample_resume = (
+            "John Candidate\n"
+            "Email: john.secret@example.com | Phone: +1-555-234-5678\n"
+            "Skills: Python, FastAPI, PostgreSQL, Redis, Docker, React\n"
+            "Project: Real-Time Rate Limiter API built using Python FastAPI and Redis sliding windows."
+        )
+        parsed = analyze_resume_text(sample_resume)
+        self.assertNotIn("john.secret@example.com", parsed["sanitized_text"])
+        self.assertIn("[EMAIL_REDACTED]", parsed["sanitized_text"])
+        self.assertIn("Python", parsed["detected_skills"])
+        self.assertIn("FastAPI", parsed["detected_skills"])
+        self.assertIn("Redis", parsed["detected_skills"])
+
+        u_name = f"ivuser_{uuid.uuid4().hex[:8]}"
+        u_rec = db.create_user(u_name, f"{u_name}@example.com", "pw_hash")
+        try:
+            parse_res = interview_router.parse_resume(
+                ResumeParseRequest(resume_text=sample_resume, filename="john.txt"),
+                user=u_rec,
+            )
+            self.assertTrue(parse_res["saved_to_account"])
+            self.assertIsNotNone(interview_router.get_saved_resume(user=u_rec)["resume"])
+
+            fake_scorecard_json = json.dumps({
+                "overall_score": 86,
+                "verdict": "Hire",
+                "summary": "Strong Redis & FastAPI ownership.",
+                "dimensions": {
+                    "communication": 9,
+                    "resume_depth": 8,
+                    "problem_solving": 8,
+                    "technical_accuracy": 9,
+                },
+                "strengths": ["Clear Redis atomic Lua trade-off explanation"],
+                "improvements": ["Discuss multi-region failover latency"],
+                "resume_bullet_tips": ["Add p99 latency numbers for the rate limiter"],
+                "recommended_patterns": ["Hash Map", "Sliding Window"],
+            })
+
+            fake_replies = iter([
+                "Hi John! Tell me why you chose Redis sliding windows in your Rate Limiter project.",
+                "Good point on sorted sets. How would you handle a single Redis node outage?",
+                fake_scorecard_json,
+            ])
+
+            with patch("routers.interview.call_llm_chat", side_effect=fake_replies), patch(
+                "llm_client.call_llm_chat", side_effect=fake_replies
+            ):
+                started = interview_router.start_interview(
+                    InterviewStartRequest(
+                        provider="gemini",
+                        target_role="Backend / SDE-1",
+                        interview_type="technical_mixed",
+                        max_turns=5,
+                    ),
+                    x_llm_api_key="AIzaSyFakeTestKey123456789",
+                    user=u_rec,
+                )
+                iv = started["interview"]
+                self.assertEqual(iv["turn_count"], 0)
+                self.assertIsNotNone(iv["matched_problem"])
+                self.assertTrue(iv["matched_problem"].get("statement"))
+
+                turn1 = interview_router.send_interview_turn(
+                    InterviewTurnRequest(
+                        provider="gemini",
+                        interview_id=iv["id"],
+                        answer="I used Redis ZSETs with timestamps and atomic pipeline cleanup.",
+                        code_context="def limit(key): pass",
+                    ),
+                    x_llm_api_key="AIzaSyFakeTestKey123456789",
+                    user=u_rec,
+                )
+                self.assertEqual(turn1["interview"]["turn_count"], 1)
+
+                done = interview_router.finish_interview(
+                    InterviewFinishRequest(provider="gemini", interview_id=iv["id"]),
+                    x_llm_api_key="AIzaSyFakeTestKey123456789",
+                    user=u_rec,
+                )
+                self.assertEqual(done["interview"]["status"], "completed")
+                self.assertEqual(done["interview"]["scorecard"]["overall_score"], 86)
+                self.assertEqual(len(interview_router.list_interview_history(user=u_rec)), 1)
+
+                # Verify v2 backup exports & restores resume + mock_interviews cleanly
+                from models import BackupImportRequest
+                from routers import auth as auth_router
+                exported = auth_router.export_backup(user=u_rec)
+                self.assertEqual(exported["version"], 2)
+                self.assertIsNotNone(exported["resume"])
+                self.assertEqual(len(exported["mock_interviews"]), 1)
+
+                conn_wipe = db._connect()
+                try:
+                    conn_wipe.execute("DELETE FROM mock_interviews WHERE user_id = ?", (u_rec["id"],))
+                    conn_wipe.execute("DELETE FROM user_resumes WHERE user_id = ?", (u_rec["id"],))
+                    conn_wipe.commit()
+                finally:
+                    conn_wipe.close()
+
+                auth_router.import_backup(BackupImportRequest(backup=exported), user=u_rec)
+                restored_export = auth_router.export_backup(user=u_rec)
+                self.assertIsNotNone(restored_export["resume"])
+                self.assertEqual(len(restored_export["mock_interviews"]), 1)
+                self.assertEqual(restored_export["mock_interviews"][0]["scorecard"]["overall_score"], 86)
+        finally:
+            conn = db._connect()
+            try:
+                conn.execute("DELETE FROM mock_interviews WHERE user_id = ?", (u_rec["id"],))
+                conn.execute("DELETE FROM user_resumes WHERE user_id = ?", (u_rec["id"],))
+                conn.execute("DELETE FROM users WHERE id = ?", (u_rec["id"],))
+                conn.commit()
+            finally:
+                conn.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

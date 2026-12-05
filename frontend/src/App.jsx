@@ -11,6 +11,7 @@ import { useResizablePane } from './hooks/useResizablePane';
 import { Zap, Search, Flame, PanelLeftOpen, Loader2, Keyboard, Menu, X, Maximize2, Minimize2, User, Cloud } from 'lucide-react';
 
 const SqlWorkspace = lazy(() => import('./components/Sql/SqlWorkspace'));
+const MockInterviewStudio = lazy(() => import('./components/Interview/MockInterviewStudio'));
 const AddQuestionModal = lazy(() => import('./components/AddQuestion/AddQuestionModal'));
 const FlashRecallModal = lazy(() => import('./components/Retention/FlashRecallModal'));
 const PatternQuizModal = lazy(() => import('./components/Retention/PatternQuizModal'));
@@ -205,6 +206,18 @@ export default function App() {
               <span>🐬 SQL Studio</span>
               <span className="text-[10px] px-1.5 py-0.2 rounded font-normal bg-black/30 text-white/90">{totalSqlCount}</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => setMode('interview')}
+              className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-all ${
+                mode === 'interview'
+                  ? 'bg-[#8957e5] text-white shadow-xs font-bold'
+                  : 'text-[#8b949e] hover:text-[#c9d1d9]'
+              }`}
+            >
+              <span>🎤 AI Interview</span>
+            </button>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
@@ -300,7 +313,7 @@ export default function App() {
 
       {/* Main Studio Body (Keep desktop sidebars mounted via CSS hidden so filters & accordions never reset) */}
       <div className="flex-1 flex overflow-hidden relative">
-        {!isFocusMode && isSidebarMinimized && (
+        {mode !== 'interview' && !isFocusMode && isSidebarMinimized && (
           <div className="hidden lg:flex w-10 bg-[#161b22] border-r border-[#30363d] flex-col items-center py-3 gap-3 shrink-0">
             <button
               type="button"
@@ -315,8 +328,8 @@ export default function App() {
         )}
 
         <div
-          style={{ width: isSidebarMinimized || isFocusMode ? '0px' : `${sidebarWidth}px` }}
-          className={`hidden lg:block h-full shrink-0 overflow-hidden ${isSidebarMinimized || isFocusMode ? 'lg:hidden' : ''} ${
+          style={{ width: isSidebarMinimized || isFocusMode || mode === 'interview' ? '0px' : `${sidebarWidth}px` }}
+          className={`hidden lg:block h-full shrink-0 overflow-hidden ${isSidebarMinimized || isFocusMode || mode === 'interview' ? 'lg:hidden' : ''} ${
             isDraggingSidebar ? '' : 'transition-[width] duration-200 ease-out'
           }`}
         >
@@ -328,7 +341,7 @@ export default function App() {
           </div>
         </div>
 
-        {!isSidebarMinimized && !isFocusMode && (
+        {mode !== 'interview' && !isSidebarMinimized && !isFocusMode && (
           <div
             onMouseDown={handleSidebarDragStart}
             onDoubleClick={resetSidebarWidth}
@@ -378,7 +391,11 @@ export default function App() {
         )}
 
         <main className="flex-1 min-w-0 overflow-hidden">
-          {mode === 'python' ? (
+          {mode === 'interview' ? (
+            <Suspense fallback={<LoadingFallback />}>
+              <MockInterviewStudio />
+            </Suspense>
+          ) : mode === 'python' ? (
             selectedProblem ? (
               <Workspace />
             ) : (

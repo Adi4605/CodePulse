@@ -151,6 +151,24 @@ def _create_tables(conn: sqlite3.Connection) -> None:
             state_json TEXT NOT NULL DEFAULT '{}',
             updated_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS user_resumes (
+            user_id TEXT PRIMARY KEY,
+            data_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS mock_interviews (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            target_role TEXT NOT NULL,
+            interview_type TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active',
+            data_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_mock_interviews_user ON mock_interviews(user_id);
         """
     )
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(problems)").fetchall()}
@@ -636,11 +654,20 @@ def export_user_backup(user_id: str) -> dict[str, Any]:
                     "SELECT data_json FROM problems WHERE owner_id = ?", (user_id,)
                 ).fetchall()
             ]
+            res_row = conn.execute("SELECT data_json FROM user_resumes WHERE user_id = ?", (user_id,)).fetchone()
+            resume_rec = json.loads(res_row["data_json"]) if res_row else None
+            interviews_list = [
+                json.loads(r["data_json"])
+                for r in conn.execute(
+                    "SELECT data_json FROM mock_interviews WHERE user_id = ? ORDER BY updated_at DESC LIMIT 100",
+                    (user_id,),
+                ).fetchall()
+            ]
         finally:
             conn.close()
 
     return {
-        "version": 1,
+        "version": 2,
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "user": _serialize_user_row(u_row) if u_row else {"id": user_id},
         "workspace_state": json.loads(ws["state_json"]) if ws else {},
@@ -650,13 +677,22 @@ def export_user_backup(user_id: str) -> dict[str, Any]:
         "solutions": solutions,
         "retention": retention,
         "custom_problems": custom_problems,
+        "resume": resume_rec,
+        "mock_interviews": interviews_list,
     }
 
 
 def import_user_backup(user_id: str, backup: dict[str, Any]) -> dict[str, int]:
     _ensure_initialized()
     now_iso = datetime.now(timezone.utc).isoformat()
-    counts = {"progress": 0, "notes": 0, "solutions": 0, "retention": 0, "custom_problems": 0}
+    counts = {
+        "progress": 0,
+        "notes": 0,
+        "solutions": 0,
+        "retention": 0,
+        "custom_problems": 0,
+        "interviews": 0,
+    }
     with _DB_LOCK:
         conn = _connect()
         try:
@@ -719,6 +755,34 @@ def import_user_backup(user_id: str, backup: dict[str, Any]) -> dict[str, int]:
                 if safe_customs:
                     _insert_days_and_problems(conn, [], safe_customs, {}, owner_id=user_id)
                 counts["custom_problems"] = len(safe_customs)
+            resume_rec = backup.get("resume")
+            if isinstance(resume_rec, dict) and resume_rec.get("sanitized_text"):
+                conn.execute(
+                    "INSERT OR REPLACE INTO user_resumes (user_id, data_json, updated_at) VALUES (?, ?, ?)",
+                    (user_id, json.dumps(resume_rec, ensure_ascii=False), now_iso),
+                )
+            for iv in (backup.get("mock_interviews") or [])[:100]:
+                if isinstance(iv, dict) and iv.get("id"):
+                    iv_copy = dict(iv)
+                    iv_copy["user_id"] = user_id
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO mock_interviews
+                        (id, user_id, target_role, interview_type, status, data_json, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            iv_copy["id"],
+                            user_id,
+                            iv_copy.get("target_role", "Software Engineer"),
+                            iv_copy.get("interview_type", "resume_deep_dive"),
+                            iv_copy.get("status", "completed"),
+                            json.dumps(iv_copy, ensure_ascii=False),
+                            iv_copy.get("created_at", now_iso),
+                            iv_copy.get("updated_at", now_iso),
+                        ),
+                    )
+                    counts["interviews"] += 1
             conn.commit()
         finally:
             conn.close()
@@ -1382,3 +1446,123 @@ def get_all_user_notes(user_id: str | None = None) -> dict[str, dict[str, str]]:
         for r in rows
         if r["content"]
     }
+
+
+# ---------------------------------------------------------------------------
+# AI Mock Interviews & User Resume Digest (User-Scoped)
+# ---------------------------------------------------------------------------
+
+def save_user_resume(user_id: str, resume_data: dict[str, Any]) -> dict[str, Any]:
+    _ensure_initialized()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    payload = dict(resume_data)
+    payload["updated_at"] = now_iso
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO user_resumes (user_id, data_json, updated_at) VALUES (?, ?, ?)",
+                (user_id, json.dumps(payload, ensure_ascii=False), now_iso),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return payload
+
+
+def get_user_resume(user_id: str) -> dict[str, Any] | None:
+    _ensure_initialized()
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            row = conn.execute("SELECT data_json FROM user_resumes WHERE user_id = ?", (user_id,)).fetchone()
+        finally:
+            conn.close()
+    return json.loads(row["data_json"]) if row else None
+
+
+def delete_user_resume(user_id: str) -> None:
+    _ensure_initialized()
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            conn.execute("DELETE FROM user_resumes WHERE user_id = ?", (user_id,))
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def save_mock_interview(user_id: str, interview: dict[str, Any]) -> dict[str, Any]:
+    _ensure_initialized()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    record = dict(interview)
+    record.setdefault("id", f"iv_{uuid.uuid4().hex[:12]}")
+    record["user_id"] = user_id
+    record.setdefault("created_at", now_iso)
+    record["updated_at"] = now_iso
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO mock_interviews
+                (id, user_id, target_role, interview_type, status, data_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["id"],
+                    user_id,
+                    record.get("target_role", "Software Engineer"),
+                    record.get("interview_type", "resume_deep_dive"),
+                    record.get("status", "active"),
+                    json.dumps(record, ensure_ascii=False),
+                    record["created_at"],
+                    record["updated_at"],
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return record
+
+
+def get_mock_interview(user_id: str, interview_id: str) -> dict[str, Any] | None:
+    _ensure_initialized()
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            row = conn.execute(
+                "SELECT data_json FROM mock_interviews WHERE id = ? AND user_id = ?",
+                (interview_id, user_id),
+            ).fetchone()
+        finally:
+            conn.close()
+    return json.loads(row["data_json"]) if row else None
+
+
+def list_mock_interviews(user_id: str, limit: int = 20) -> list[dict[str, Any]]:
+    _ensure_initialized()
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            rows = conn.execute(
+                "SELECT data_json FROM mock_interviews WHERE user_id = ? ORDER BY updated_at DESC LIMIT ?",
+                (user_id, limit),
+            ).fetchall()
+        finally:
+            conn.close()
+    return [json.loads(r["data_json"]) for r in rows]
+
+
+def delete_mock_interview(user_id: str, interview_id: str) -> None:
+    _ensure_initialized()
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            conn.execute(
+                "DELETE FROM mock_interviews WHERE id = ? AND user_id = ?",
+                (interview_id, user_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()

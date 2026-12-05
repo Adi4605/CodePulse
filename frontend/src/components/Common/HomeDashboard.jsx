@@ -250,6 +250,14 @@ export default function HomeDashboard() {
               )}
               <button
                 type="button"
+                onClick={() => setMode('interview')}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#8957e5]/15 hover:bg-[#8957e5]/25 border border-[#d2a8ff]/40 text-[#d2a8ff] text-xs font-semibold transition-colors"
+              >
+                <Sparkles size={13} />
+                AI Resume Interview
+              </button>
+              <button
+                type="button"
                 onClick={openShortcuts}
                 className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#21262d] hover:bg-[#30363d] text-[#c9d1d9] text-xs font-medium transition-colors"
               >

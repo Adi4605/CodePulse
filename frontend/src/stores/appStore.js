@@ -147,7 +147,7 @@ const useAppStore = create((set, get) => ({
       safeWriteJson('cp_last_sql_id', wsState.last_sql_id);
       updates.lastSqlId = wsState.last_sql_id;
     }
-    if (wsState.mode === 'python' || wsState.mode === 'sql') {
+    if (wsState.mode === 'python' || wsState.mode === 'sql' || wsState.mode === 'interview') {
       safeWriteJson('cp_mode_v1', wsState.mode);
       updates.mode = wsState.mode;
     }
@@ -232,13 +232,16 @@ const useAppStore = create((set, get) => ({
       retentionStats: { total_reviewed: 0, due_count: 0, mastered_count: 0, retention_rate: 100 },
       userSavedSolutions: {},
       userNotesById: {},
+      activeInterview: null,
+      interviewResume: null,
+      interviewHistory: [],
       isAuthModalOpen: false,
     });
     await Promise.all([get().fetchDays(), get().fetchSqlCurriculum()]);
     get().notify('Signed out. Practicing in local guest mode.', 'info', 2500);
   },
 
-  // Mode: 'python' | 'sql'
+  // Mode: 'python' | 'sql' | 'interview'
   mode: safeReadJson('cp_mode_v1', 'python'),
   lastProblemId: safeReadJson('cp_last_problem_id', null),
   lastSqlId: safeReadJson('cp_last_sql_id', null),
@@ -271,7 +274,8 @@ const useAppStore = create((set, get) => ({
   },
 
   resetToHome: () => {
-    set({
+    set((state) => ({
+      mode: state.mode === 'interview' ? 'python' : state.mode,
       selectedProblem: null,
       selectedSqlQuestion: null,
       traceResult: null,
@@ -279,7 +283,7 @@ const useAppStore = create((set, get) => ({
       sqlResults: null,
       isPlaying: false,
       isFocusMode: false,
-    });
+    }));
   },
 
   // Draft code & custom cases per problem/question ID so tab/problem switches never erase user work
@@ -791,8 +795,26 @@ const useAppStore = create((set, get) => ({
     get().fetchDueReviews();
   },
 
-  openQuickRevise: () => set({ isQuickReviseOpen: true }),
-  closeQuickRevise: () => set({ isQuickReviseOpen: false }),
+  openQuickRevise: (initialQuery = '') =>
+    set({
+      isQuickReviseOpen: true,
+      quickReviseInitialQuery: typeof initialQuery === 'string' ? initialQuery : '',
+    }),
+  closeQuickRevise: () => set({ isQuickReviseOpen: false, quickReviseInitialQuery: '' }),
+  quickReviseInitialQuery: '',
+
+  // --------------------------------------------------------------------------
+  // BYOK AI Mock Interview Persistent Session State (survives tab switches)
+  // --------------------------------------------------------------------------
+  activeInterview: null,
+  interviewResume: null,
+  interviewHistory: [],
+  setActiveInterview: (iv) => set({ activeInterview: iv }),
+  setInterviewResume: (resume) => set({ interviewResume: resume }),
+  setInterviewHistory: (updater) =>
+    set((state) => ({
+      interviewHistory: typeof updater === 'function' ? updater(state.interviewHistory) : updater,
+    })),
 
   scheduleCustomRevision: async (problemId, daysFromNow = 1, type = 'python', meta = {}) => {
     if (!get().user) {

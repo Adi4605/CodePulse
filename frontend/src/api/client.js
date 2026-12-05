@@ -102,4 +102,20 @@ export const getUserSolution = (id) => api.get(`/solutions/${id}`);
 export const saveUserNote = (data) => api.post('/notes/save', data);
 export const getUserNote = (id) => api.get(`/notes/${id}`);
 
+// BYOK AI Mock Interview Studio Endpoints (API key sent via header only, never stored in server DB)
+export const getInterviewProviders = () => api.get('/interview/providers');
+export const getSavedResume = () => api.get('/interview/resume');
+export const deleteSavedResume = () => api.delete('/interview/resume');
+export const parseResumeUpload = (data) => api.post('/interview/resume/parse', data);
+export const testLlmApiKey = (provider, model, apiKey) =>
+  api.post('/interview/test-key', { provider, model }, { headers: { 'X-LLM-Api-Key': apiKey } });
+export const getInterviewHistory = () => api.get('/interview/history');
+export const deleteInterviewHistory = (id) => api.delete(`/interview/history/${id}`);
+export const startMockInterview = (data, apiKey) =>
+  api.post('/interview/start', data, { headers: { 'X-LLM-Api-Key': apiKey } });
+export const sendMockInterviewTurn = (data, apiKey) =>
+  api.post('/interview/turn', data, { headers: { 'X-LLM-Api-Key': apiKey } });
+export const finishMockInterview = (data, apiKey) =>
+  api.post('/interview/finish', data, { headers: { 'X-LLM-Api-Key': apiKey } });
+
 export default api;
