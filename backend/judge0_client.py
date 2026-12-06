@@ -20,6 +20,7 @@ from llm_client import _resolve_verified_public_ip
 
 DEFAULT_RAPIDAPI_URL = "https://judge0-ce.p.rapidapi.com"
 _FN_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,79}$")
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _LANG_ID_CACHE: dict[str, dict[str, int]] = {}
 _CACHE_LOCK = threading.Lock()
 UNORDERED_PROBLEM_IDS = {"p002", "p003", "p016", "p050", "p052"}
@@ -221,7 +222,16 @@ def wrap_java_code(user_code: str, schema: dict[str, Any]) -> str:
         body_lines.append(raw_line)
 
     cleaned_user = "\n".join(body_lines)
-    cleaned_user = re.sub(r"\bpublic\s+class\s+Solution\b", "class Solution", cleaned_user)
+    cleaned_user = re.sub(r"\bpublic\s+(class|interface|enum)\b", r"\1", cleaned_user)
+    if not re.search(r"\bclass\s+Solution\b", cleaned_user):
+        if re.search(r"\bclass\s+Main\b", cleaned_user):
+            cleaned_user = re.sub(r"\bclass\s+Main\b", "class __CpUserMain", cleaned_user)
+            target_cls = "__CpUserMain"
+        else:
+            cleaned_user = f"class Solution {{\n{cleaned_user}\n}}"
+            target_cls = "Solution"
+    else:
+        target_cls = "Solution"
 
     arg_extracts = []
     call_args = []
@@ -241,6 +251,19 @@ def wrap_java_code(user_code: str, schema: dict[str, Any]) -> str:
 {cleaned_user}
 
 public class Main {{
+    static int traceCount = 0;
+    static void traceEmit(int ln, String code, Object... kv) {{
+        if (traceCount >= 350) return;
+        traceCount++;
+        StringBuilder sb = new StringBuilder();
+        sb.append("__CP_TRACE__{{\\"line\\":").append(ln).append(",\\"code\\":").append(esc(code)).append(",\\"vars\\":{{");
+        for (int i = 0; i + 1 < kv.length; i += 2) {{
+            if (i > 0) sb.append(",");
+            sb.append(esc(String.valueOf(kv[i]))).append(":").append(toJson(kv[i + 1]));
+        }}
+        sb.append("}}}}");
+        System.err.println(sb.toString());
+    }}
     static final class JsonReader {{
         private final String s;
         private int p = 0;
@@ -547,7 +570,7 @@ public class Main {{
         while ((line = br.readLine()) != null) sb.append(line).append('\\n');
         List<Object> cases = asList(new JsonReader(sb.toString()).parse());
         PrintStream realOut = System.out;
-        Solution sol = new Solution();
+        {target_cls} sol = new {target_cls}();
         for (int i = 0; i < cases.size(); i++) {{
             List<Object> tc = asList(cases.get(i));
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -587,6 +610,24 @@ def wrap_cpp_code(user_code: str, schema: dict[str, Any]) -> str:
     args_joined = ", ".join(call_args)
     extract_block = "\n".join(arg_extracts)
 
+    user_includes: list[str] = []
+    user_body_lines: list[str] = []
+    for raw_line in (user_code or "").splitlines():
+        st = raw_line.strip()
+        if st.startswith("#include "):
+            if st not in user_includes:
+                user_includes.append(st)
+            continue
+        user_body_lines.append(raw_line)
+
+    cleaned_user = "\n".join(user_body_lines)
+    # Rename user-supplied main() so our grading harness main() never collides
+    cleaned_user = re.sub(r"\b(?:int|signed)\s+main\s*\(", "int __cp_user_unused_main(", cleaned_user)
+    has_solution_cls = bool(re.search(r"\b(?:class|struct)\s+Solution\b", cleaned_user))
+    user_includes_block = "\n".join(user_includes)
+    sol_decl = "    Solution sol;\n" if has_solution_cls else ""
+    call_expr = f"sol.{fn}({args_joined})" if has_solution_cls else f"{fn}({args_joined})"
+
     return f"""#include <iostream>
 #include <vector>
 #include <string>
@@ -608,6 +649,7 @@ def wrap_cpp_code(user_code: str, schema: dict[str, Any]) -> str:
 #include <cctype>
 #include <stdexcept>
 #include <memory>
+{user_includes_block}
 
 using namespace std;
 
@@ -927,7 +969,7 @@ namespace __cp_rt {{
     }}
 }}
 
-{user_code}
+{cleaned_user}
 
 int main() {{
     ios::sync_with_stdio(false);
@@ -937,8 +979,7 @@ int main() {{
     string raw = ss.str();
     __cp_rt::Parser parser{{raw, 0}};
     __cp_rt::JVal casesVal = parser.parse();
-    Solution sol;
-    streambuf* origBuf = cout.rdbuf();
+{sol_decl}    streambuf* origBuf = cout.rdbuf();
     for (size_t i = 0; i < casesVal.arr.size(); ++i) {{
         const auto& tc = casesVal.arr[i].arr;
         ostringstream capBuf;
@@ -948,7 +989,7 @@ int main() {{
         bool hasErr = false;
         try {{
 {extract_block}
-            auto res = sol.{fn}({args_joined});
+            auto res = {call_expr};
             outJson = __cp_rt::to_json(res);
         }} catch (const exception& ex) {{
             hasErr = true;
@@ -1161,12 +1202,12 @@ def _execute_wrapped_source(
         compiler_id = "java2102" if language == "java" else "g142"
         src_to_compile = full_source
         if language == "java":
-            src_to_compile = src_to_compile.replace("public class Main", "class Main", 1)
+            src_to_compile = re.sub(r"\bpublic\s+class\s+Main\b", "class Main", src_to_compile, count=1)
         req_body = json.dumps({
             "source": src_to_compile,
             "lang": "java" if language == "java" else "c++",
             "options": {
-                "userArguments": "-std=c++17 -O2" if language == "cpp" else "",
+                "userArguments": "-std=c++17 -O2 -fdiagnostics-color=never" if language == "cpp" else "",
                 "compilerOptions": {"executorRequest": True},
                 "executeParameters": {"args": "", "stdin": stdin_json},
             },
@@ -1186,9 +1227,9 @@ def _execute_wrapped_source(
         sub = json.loads(raw)
         build_res = sub.get("buildResult") or {}
         if int(build_res.get("code", 0) or 0) != 0:
-            err_lines = [str(item.get("text", "")) for item in (build_res.get("stderr") or [])]
+            err_lines = [_ANSI_ESCAPE_RE.sub("", str(item.get("text", ""))) for item in (build_res.get("stderr") or [])]
             if not err_lines:
-                err_lines = [str(item.get("text", "")) for item in (build_res.get("stdout") or [])]
+                err_lines = [_ANSI_ESCAPE_RE.sub("", str(item.get("text", ""))) for item in (build_res.get("stdout") or [])]
             return {"compile_error": "\n".join(err_lines).strip() or "Compilation failed.", "stdout": "", "stderr": "", "status_desc": "Compilation Error"}
         if sub.get("timedOut"):
             return {"compile_error": "", "stdout": "", "stderr": "Execution timed out on remote sandbox.", "status_desc": "Time Limit Exceeded"}
@@ -1363,22 +1404,6 @@ def _instrument_clike_method(user_code: str, language: str, function_name: str, 
     seen_vars: list[tuple[str, int]] = [(p, 1) for p in param_names]
     out_lines: list[str] = []
 
-    java_helper = (
-        'static int __cpTraceCount = 0;\n'
-        'static void __cpTraceEmit(int ln, String code, Object... kv) {\n'
-        '    if (__cpTraceCount >= 350) return;\n'
-        '    __cpTraceCount++;\n'
-        '    StringBuilder sb = new StringBuilder();\n'
-        '    sb.append("__CP_TRACE__{\\"line\\":").append(ln).append(",\\"code\\":").append(Main.esc(code)).append(",\\"vars\\":{");\n'
-        '    for (int i = 0; i + 1 < kv.length; i += 2) {\n'
-        '        if (i > 0) sb.append(",");\n'
-        '        sb.append(Main.esc(String.valueOf(kv[i]))).append(":").append(Main.toJson(kv[i + 1]));\n'
-        '    }\n'
-        '    sb.append("}}");\n'
-        '    System.err.println(sb.toString());\n'
-        '}\n'
-    )
-
     def _active_names(cur_depth: int) -> list[str]:
         names: list[str] = []
         for vn, vd in seen_vars:
@@ -1390,7 +1415,7 @@ def _instrument_clike_method(user_code: str, language: str, function_name: str, 
         safe_code = json.dumps(code_text.strip()[:120])
         if language == "java":
             pairs = ", ".join(f'"{v}", {v}' for v in vars_snapshot)
-            return f"__cpTraceEmit({line_no}, {safe_code}{', ' + pairs if pairs else ''});"
+            return f"Main.traceEmit({line_no}, {safe_code}{', ' + pairs if pairs else ''});"
         pairs = ", ".join(f'{{"{v}", __cp_rt::to_json({v})}}' for v in vars_snapshot)
         return f"__cp_rt::trace_emit({line_no}, {safe_code}, {{{pairs}}});"
 
@@ -1462,10 +1487,7 @@ def _instrument_clike_method(user_code: str, language: str, function_name: str, 
         if stripped:
             prev_stripped = stripped
 
-    instrumented = "\n".join(out_lines)
-    if language == "java":
-        return re.sub(r"(\b(?:public\s+)?class\s+Solution\s*\{)", r"\1\n" + java_helper, instrumented, count=1)
-    return instrumented
+    return "\n".join(out_lines)
 
 
 def trace_remote_code(

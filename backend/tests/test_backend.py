@@ -692,7 +692,21 @@ class BackendCoreTests(unittest.TestCase):
             "f",
             ["x"],
         )
-        self.assertIn("__cpTraceEmit(", java_inst)
+        self.assertIn("Main.traceEmit(", java_inst)
+        # Standalone C++/Java functions and user main() definitions wrap cleanly without Solution/main errors
+        cpp_standalone = j0.wrap_cpp_code(
+            "vector<int> twoSum(vector<int>& nums, int target) { return {}; }\nint main() { return 0; }",
+            {"function_name": "twoSum", "params": [("nums", "list<int>"), ("target", "int")], "return_type": "list<int>"},
+        )
+        self.assertIn("int __cp_user_unused_main(", cpp_standalone)
+        self.assertNotIn("Solution sol;", cpp_standalone)
+        self.assertIn("auto res = twoSum(arg0, arg1);", cpp_standalone)
+        java_main = j0.wrap_java_code(
+            "public class Main { public static int[] twoSum(int[] nums, int target) { return new int[]{}; } }",
+            {"function_name": "twoSum", "params": [("nums", "list<int>"), ("target", "int")], "return_type": "list<int>"},
+        )
+        self.assertIn("class __CpUserMain", java_main)
+        self.assertIn("__CpUserMain sol = new __CpUserMain();", java_main)
 
         # 4. Schema inference & Java/C++ wrapping across all 56 problems
         all_probs = [p for d in ALL_DAYS for p in d["problems"]]

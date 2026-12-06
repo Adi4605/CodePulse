@@ -5,11 +5,19 @@ export function loadJudge0Config() {
   try {
     const localRaw = window.localStorage.getItem(JUDGE0_LOCAL_KEY);
     if (localRaw) {
-      return { provider: 'godbolt', baseUrl: '', apiKey: '', remember: true, ...JSON.parse(localRaw) };
+      const parsed = { provider: 'godbolt', baseUrl: '', apiKey: '', remember: true, ...JSON.parse(localRaw) };
+      if (parsed.provider === 'rapidapi' && (!parsed.apiKey || parsed.apiKey.trim().length < 10)) {
+        parsed.provider = 'godbolt';
+      }
+      return parsed;
     }
     const sessRaw = window.sessionStorage.getItem(JUDGE0_SESSION_KEY);
     if (sessRaw) {
-      return { provider: 'godbolt', baseUrl: '', apiKey: '', remember: false, ...JSON.parse(sessRaw) };
+      const parsed = { provider: 'godbolt', baseUrl: '', apiKey: '', remember: false, ...JSON.parse(sessRaw) };
+      if (parsed.provider === 'rapidapi' && (!parsed.apiKey || parsed.apiKey.trim().length < 10)) {
+        parsed.provider = 'godbolt';
+      }
+      return parsed;
     }
   } catch {
     // ignore storage errors
