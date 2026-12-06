@@ -603,6 +603,48 @@ class BackendCoreTests(unittest.TestCase):
             )
         )
 
+    def test_vercel_postgres_translation_and_sandbox_gate(self):
+        import importlib.util
+        import os
+        from fastapi import HTTPException
+
+        pg_sql = db._translate_sql_for_postgres(
+            "INSERT OR REPLACE INTO user_problem_progress (user_id, problem_id, status, updated_at) VALUES (?, ?, ?, ?)"
+        )
+        self.assertIn("ON CONFLICT (user_id, problem_id) DO UPDATE SET status = EXCLUDED.status", pg_sql)
+        self.assertIn("VALUES (%s, %s, %s, %s)", pg_sql)
+
+        ign_sql = db._translate_sql_for_postgres(
+            "INSERT OR IGNORE INTO user_notes_v2 (user_id, problem_id, content, updated_at) VALUES (?, ?, 'hello?', ?)"
+        )
+        self.assertIn("ON CONFLICT DO NOTHING", ign_sql)
+        self.assertIn("'hello?'", ign_sql)
+
+        row = db._CompatRow({"id": "u_1", "count": 42})
+        self.assertEqual(row[0], "u_1")
+        self.assertEqual(row["count"], 42)
+        self.assertEqual(list(row.keys()), ["id", "count"])
+
+        # Serverless guard blocks server subprocess execution when VERCEL=1
+        old_v = os.environ.get("VERCEL")
+        os.environ["VERCEL"] = "1"
+        try:
+            with self.assertRaises(HTTPException) as ctx:
+                problems_router._ensure_server_sandbox_enabled()
+            self.assertEqual(ctx.exception.status_code, 400)
+        finally:
+            if old_v is None:
+                os.environ.pop("VERCEL", None)
+            else:
+                os.environ["VERCEL"] = old_v
+
+        # Verify Vercel ASGI entrypoint imports app cleanly
+        api_idx = BACKEND_DIR.parent / "api" / "index.py"
+        spec = importlib.util.spec_from_file_location("vercel_api_index", str(api_idx))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertTrue(hasattr(mod, "app"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

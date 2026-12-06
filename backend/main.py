@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 
 from routers import auth, interview, problems, retention, sql
 
-app = FastAPI(title="CodePulse API", version="2.2.0")
+app = FastAPI(title="CodePulse API", version="2.2.0", redirect_slashes=False)
 
 _EXTRA_ORIGINS = [
     origin.strip()

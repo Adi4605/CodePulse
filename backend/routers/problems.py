@@ -192,11 +192,21 @@ def update_status(
         raise HTTPException(status_code=404, detail=f"Problem '{problem_id}' not found")
 
 
+def _ensure_server_sandbox_enabled() -> None:
+    flag = os.environ.get("CODEPULSE_DISABLE_SERVER_SANDBOX", "").strip().lower()
+    if flag in ("1", "true", "yes") or (flag == "" and bool(os.environ.get("VERCEL"))):
+        raise HTTPException(
+            status_code=400,
+            detail="Server Python execution is disabled on serverless deployments; CodePulse uses your browser WebAssembly runtime instead.",
+        )
+
+
 @router.post("/trace", dependencies=[Depends(rate_limit("trace_exec", 45, 60))])
 def trace_problem(
     req: TraceRequest,
     user: dict | None = Depends(get_optional_user),
 ) -> TraceResult:
+    _ensure_server_sandbox_enabled()
     problem = db.get_problem(req.problem_id, user_id=_uid(user))
     if not problem:
         raise HTTPException(status_code=404, detail=f"Problem '{req.problem_id}' not found")
@@ -231,6 +241,7 @@ def trace_problem(
 
 @router.post("/run-code", dependencies=[Depends(rate_limit("python_exec", 45, 60))])
 def run_code(req: RunCodeRequest):
+    _ensure_server_sandbox_enabled()
     results = run_batch(req.code, req.function_name, req.test_cases)
     return {"results": results}
 

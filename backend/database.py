@@ -1,11 +1,13 @@
 """
-database.py – Thread-safe SQLite persistence layer with multi-user isolation,
-workspace sync, backup export/import, and seamless legacy migration.
+database.py – Thread-safe dual-engine persistence layer (PostgreSQL via DATABASE_URL /
+POSTGRES_URL for Vercel serverless & cloud scale, or SQLite locally) with multi-user
+isolation, workspace sync, backup export/import, and seamless legacy migration.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import threading
 import uuid
@@ -17,8 +19,163 @@ DB_PATH = Path(__file__).parent / "questions_db.json"
 _ENV_DB_PATH = os.environ.get("CODEPULSE_DB_PATH", "").strip()
 SQLITE_PATH = Path(_ENV_DB_PATH) if _ENV_DB_PATH else (Path(__file__).parent / "codepulse.db")
 
+_RAW_PG_URL = (
+    os.environ.get("DATABASE_URL")
+    or os.environ.get("POSTGRES_URL")
+    or os.environ.get("SUPABASE_DB_URL")
+    or ""
+).strip()
+if _RAW_PG_URL.startswith("postgres://"):
+    _RAW_PG_URL = "postgresql://" + _RAW_PG_URL[len("postgres://"):]
+PG_DATABASE_URL = _RAW_PG_URL
+_USE_POSTGRES = bool(PG_DATABASE_URL)
+
 _DB_LOCK = threading.RLock()
 _INITIALIZED = False
+
+_TABLE_PRIMARY_KEYS: dict[str, list[str]] = {
+    "users": ["id"],
+    "days": ["id"],
+    "problems": ["id"],
+    "retention": ["problem_id"],
+    "user_solutions": ["problem_id"],
+    "sql_progress": ["question_id"],
+    "user_notes": ["problem_id"],
+    "user_problem_progress": ["user_id", "problem_id"],
+    "user_sql_progress": ["user_id", "question_id"],
+    "user_retention": ["user_id", "problem_id"],
+    "user_solutions_v2": ["user_id", "problem_id"],
+    "user_notes_v2": ["user_id", "problem_id"],
+    "user_workspace_state": ["user_id"],
+    "user_resumes": ["user_id"],
+    "mock_interviews": ["id"],
+}
+
+_INSERT_OR_REPLACE_RE = re.compile(
+    r"^\s*INSERT\s+OR\s+REPLACE\s+INTO\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]+)\)\s*VALUES\s*\(([^)]+)\)\s*;?\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+_INSERT_OR_IGNORE_RE = re.compile(
+    r"^\s*INSERT\s+OR\s+IGNORE\s+INTO\s+(.+?);?\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+class _CompatRow(dict):
+    """Dictionary row that also supports integer indexing (`row[0]`) like sqlite3.Row."""
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, int):
+            return list(self.values())[key]
+        return super().__getitem__(key)
+
+
+def _replace_qmarks_outside_quotes(sql: str, escape_pct: bool = False) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch == "'":
+            start = i
+            i += 1
+            while i < n:
+                if sql[i] == "'":
+                    if i + 1 < n and sql[i + 1] == "'":
+                        i += 2
+                    else:
+                        i += 1
+                        break
+                else:
+                    i += 1
+            seg = sql[start:i]
+            out.append(seg.replace("%", "%%") if escape_pct else seg)
+            continue
+        if ch == "?":
+            out.append("%s")
+        elif ch == "%" and escape_pct:
+            out.append("%%")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _translate_sql_for_postgres(sql: str, has_params: bool = True) -> str:
+    stripped = (sql or "").strip()
+    m_rep = _INSERT_OR_REPLACE_RE.match(stripped)
+    if m_rep:
+        tbl = m_rep.group(1)
+        cols_raw = m_rep.group(2)
+        vals_raw = m_rep.group(3)
+        cols = [c.strip() for c in cols_raw.split(",") if c.strip()]
+        pk_cols = _TABLE_PRIMARY_KEYS.get(tbl, [cols[0]])
+        non_pk = [c for c in cols if c not in pk_cols]
+        conflict_target = ", ".join(pk_cols)
+        if non_pk:
+            updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in non_pk)
+            stripped = f"INSERT INTO {tbl} ({cols_raw}) VALUES ({vals_raw}) ON CONFLICT ({conflict_target}) DO UPDATE SET {updates}"
+        else:
+            stripped = f"INSERT INTO {tbl} ({cols_raw}) VALUES ({vals_raw}) ON CONFLICT ({conflict_target}) DO NOTHING"
+    else:
+        m_ign = _INSERT_OR_IGNORE_RE.match(stripped)
+        if m_ign:
+            stripped = f"INSERT INTO {m_ign.group(1).strip()} ON CONFLICT DO NOTHING"
+    return _replace_qmarks_outside_quotes(stripped, escape_pct=has_params)
+
+
+class _DummyCursor:
+    def fetchone(self):
+        return None
+
+    def fetchall(self):
+        return []
+
+
+class _PgCursorWrapper:
+    def __init__(self, cur):
+        self._cur = cur
+
+    def fetchone(self):
+        row = self._cur.fetchone()
+        return _CompatRow(row) if isinstance(row, dict) else row
+
+    def fetchall(self):
+        return [_CompatRow(r) if isinstance(r, dict) else r for r in self._cur.fetchall()]
+
+
+class _PgConnectionWrapper:
+    """Thin psycopg3 wrapper offering the exact sqlite3 Connection API used in database.py."""
+
+    def __init__(self, conn):
+        self._conn = conn
+
+    def execute(self, sql: str, params: tuple | list = ()):
+        norm = sql.strip()
+        if norm.upper().startswith("PRAGMA"):
+            return _DummyCursor()
+        has_p = bool(params)
+        pg_sql = _translate_sql_for_postgres(sql, has_params=has_p)
+        cur = self._conn.execute(pg_sql, tuple(params) if has_p else None)
+        return _PgCursorWrapper(cur)
+
+    def executemany(self, sql: str, param_seq: list[tuple]):
+        if not param_seq:
+            return
+        pg_sql = _translate_sql_for_postgres(sql, has_params=True)
+        with self._conn.cursor() as cur:
+            cur.executemany(pg_sql, param_seq)
+
+    def executescript(self, script: str):
+        for stmt in script.split(";"):
+            if stmt.strip():
+                self.execute(stmt)
+
+    def commit(self):
+        self._conn.commit()
+
+    def close(self):
+        self._conn.close()
 
 DAY_TOPICS = {
     "day1": "Arrays & Hashing",
@@ -37,14 +194,26 @@ DAY_TOPICS = {
 }
 
 
-def _connect() -> sqlite3.Connection:
+def _connect() -> Any:
+    if _USE_POSTGRES:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        pg_conn = psycopg.connect(
+            PG_DATABASE_URL,
+            row_factory=dict_row,
+            connect_timeout=15,
+            prepare_threshold=None,
+        )
+        return _PgConnectionWrapper(pg_conn)
+
     SQLITE_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(SQLITE_PATH), timeout=15.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     return conn
 
 
-def _create_tables(conn: sqlite3.Connection) -> None:
+def _create_tables(conn: Any) -> None:
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS users (
@@ -170,14 +339,19 @@ def _create_tables(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_mock_interviews_user ON mock_interviews(user_id);
         """
     )
-    cols = {r["name"] for r in conn.execute("PRAGMA table_info(problems)").fetchall()}
-    if "owner_id" not in cols:
-        conn.execute("ALTER TABLE problems ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''")
-    user_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
-    if "recovery_hash" not in user_cols:
-        conn.execute("ALTER TABLE users ADD COLUMN recovery_hash TEXT NOT NULL DEFAULT ''")
-    if "token_version" not in user_cols:
-        conn.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1")
+    if _USE_POSTGRES:
+        conn.execute("ALTER TABLE problems ADD COLUMN IF NOT EXISTS owner_id TEXT NOT NULL DEFAULT ''")
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_hash TEXT NOT NULL DEFAULT ''")
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1")
+    else:
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(problems)").fetchall()}
+        if "owner_id" not in cols:
+            conn.execute("ALTER TABLE problems ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''")
+        user_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "recovery_hash" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN recovery_hash TEXT NOT NULL DEFAULT ''")
+        if "token_version" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1")
 
 
 def _insert_days_and_problems(
@@ -188,24 +362,29 @@ def _insert_days_and_problems(
     owner_id: str = "",
 ) -> None:
     progress_map = progress_map or {}
+    day_rows: list[tuple] = []
     for d in days_list:
         d_clean = dict(d)
         d_clean.pop("problems", None)
-        conn.execute(
+        day_rows.append((
+            d_clean["id"],
+            int(d_clean.get("day_number", 0)),
+            int(d_clean.get("phase", 1)),
+            d_clean.get("topic") or DAY_TOPICS.get(d_clean["id"], ""),
+            d_clean.get("pattern_focus", ""),
+            d_clean.get("learn_goal", ""),
+            json.dumps(d_clean, ensure_ascii=False),
+        ))
+    if day_rows:
+        conn.executemany(
             """
             INSERT OR REPLACE INTO days (id, day_number, phase, topic, pattern_focus, learn_goal, data_json)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (
-                d_clean["id"],
-                int(d_clean.get("day_number", 0)),
-                int(d_clean.get("phase", 1)),
-                d_clean.get("topic") or DAY_TOPICS.get(d_clean["id"], ""),
-                d_clean.get("pattern_focus", ""),
-                d_clean.get("learn_goal", ""),
-                json.dumps(d_clean, ensure_ascii=False),
-            ),
+            day_rows,
         )
+
+    prob_rows: list[tuple] = []
     for p in problems_list:
         p_clean = dict(p)
         if not p_clean.get("id"):
@@ -219,26 +398,28 @@ def _insert_days_and_problems(
             lc_num = int(raw_lc) if raw_lc not in (None, "") else 0
         except (TypeError, ValueError):
             lc_num = 0
-        conn.execute(
+        prob_rows.append((
+            str(pid),
+            str(p_clean.get("day_id") or "day1"),
+            str(p_clean.get("platform") or "leetcode").lower(),
+            str(p_clean.get("platform_ref") or ""),
+            lc_num,
+            str(p_clean.get("title") or "Untitled Problem"),
+            str(p_clean.get("difficulty") or "Medium"),
+            str(p_clean.get("pattern") or "General"),
+            str(p_clean.get("tier") or "custom"),
+            str(status or "not_started"),
+            p_owner,
+            json.dumps(p_clean, ensure_ascii=False),
+        ))
+    if prob_rows:
+        conn.executemany(
             """
             INSERT OR REPLACE INTO problems
             (id, day_id, platform, platform_ref, lc_number, title, difficulty, pattern, tier, status, owner_id, data_json)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (
-                str(pid),
-                str(p_clean.get("day_id") or "day1"),
-                str(p_clean.get("platform") or "leetcode").lower(),
-                str(p_clean.get("platform_ref") or ""),
-                lc_num,
-                str(p_clean.get("title") or "Untitled Problem"),
-                str(p_clean.get("difficulty") or "Medium"),
-                str(p_clean.get("pattern") or "General"),
-                str(p_clean.get("tier") or "custom"),
-                str(status or "not_started"),
-                p_owner,
-                json.dumps(p_clean, ensure_ascii=False),
-            ),
+            prob_rows,
         )
 
 
@@ -251,13 +432,16 @@ def _ensure_initialized() -> None:
             return
         conn = _connect()
         try:
-            conn.execute("PRAGMA journal_mode=WAL;")
-            conn.execute("PRAGMA synchronous=NORMAL;")
+            if _USE_POSTGRES:
+                conn.execute("SELECT pg_advisory_xact_lock(8842101)")
+            else:
+                conn.execute("PRAGMA journal_mode=WAL;")
+                conn.execute("PRAGMA synchronous=NORMAL;")
             _create_tables(conn)
             cur = conn.execute("SELECT COUNT(*) FROM problems")
             existing_count = cur.fetchone()[0]
             if existing_count == 0:
-                if DB_PATH.exists():
+                if not _USE_POSTGRES and DB_PATH.exists():
                     with open(DB_PATH, "r", encoding="utf-8") as f:
                         legacy = json.load(f)
                     days_list = legacy.get("days", [])
@@ -1069,8 +1253,11 @@ def initialize_db(days_data: list[dict], wipe: bool = False) -> dict[str, int]:
     with _DB_LOCK:
         conn = _connect()
         try:
-            conn.execute("PRAGMA journal_mode=WAL;")
-            conn.execute("PRAGMA synchronous=NORMAL;")
+            if _USE_POSTGRES:
+                conn.execute("SELECT pg_advisory_xact_lock(8842101)")
+            else:
+                conn.execute("PRAGMA journal_mode=WAL;")
+                conn.execute("PRAGMA synchronous=NORMAL;")
             _create_tables(conn)
             if wipe:
                 conn.execute("DELETE FROM days")
@@ -1627,5 +1814,19 @@ def delete_mock_interview(user_id: str, interview_id: str) -> None:
                 (interview_id, user_id),
             )
             conn.commit()
+        finally:
+            conn.close()
+
+
+def is_mock_interview_owned_by_other(interview_id: str, user_id: str) -> bool:
+    _ensure_initialized()
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            row = conn.execute(
+                "SELECT user_id FROM mock_interviews WHERE id = ?",
+                (str(interview_id),),
+            ).fetchone()
+            return row is not None and row["user_id"] != user_id
         finally:
             conn.close()

@@ -5,6 +5,8 @@ import {
 } from 'lucide-react';
 import useAppStore from '../../stores/appStore';
 import { runCode, runSqlQuery } from '../../api/client';
+import { executePythonBatchWithFallback } from '../../utils/pyodideRunner';
+import { extractApiError } from '../../utils/errorMessage';
 import Modal from '../Common/Modal';
 import CodeMirror from '@uiw/react-codemirror';
 import { python } from '@codemirror/lang-python';
@@ -179,7 +181,7 @@ function RevisionWorkoutInner({
         }
       } catch (err) {
         setIsRunning(false);
-        setTestResults({ error: err.response?.data?.detail || err.message, passed: false });
+        setTestResults({ error: extractApiError(err, 'SQL execution failed.'), passed: false });
       }
     } else {
       try {
@@ -191,13 +193,13 @@ function RevisionWorkoutInner({
           label: tc.label,
         }));
 
-        const resp = await runCode({
+        const res = await executePythonBatchWithFallback(
           code,
-          function_name: fullProblem.function_name,
-          test_cases: cases,
-          problem_id: fullProblem.id,
-        });
-        const res = resp.data;
+          fullProblem.function_name,
+          cases,
+          fullProblem.id,
+          runCode
+        );
         setIsRunning(false);
         setTestResults(res);
 

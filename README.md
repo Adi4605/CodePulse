@@ -4,39 +4,49 @@ Interactive coding interview prep platform combining **Python DSA execution & st
 
 ## Core Modules
 
-- **Python Studio & Dry-Run Visualizer (`backend/`, `frontend/`)**
-  - Curated 12-day DSA curriculum with in-browser code execution, test runner, custom test input, complexity checks, and step-by-step Python execution trace / variable inspection.
+- **Python Studio & Dry-Run Visualizer (`frontend/src/workers/pyodideWorker.js`, `backend/`)**
+  - Curated 13-day DSA curriculum with in-browser **Pyodide (CPython WebAssembly)** code execution and step-by-step `sys.settrace` Dry-Run variable visualization (5s timeout termination via Web Worker; automatic local fallback).
   - Personal coding notes, custom problem sharing (`owner_id`-scoped), and Ctrl+K **Quick Revise** flashcards & pattern drills.
-- **SQL Studio (`backend/routers/sql.py`)**
-  - 35 SQL challenges powered by isolated in-memory SQLite databases across core joins, aggregations, window functions, CTEs, and analytics queries.
+- **SQL Studio (`backend/routers/sql.py`, `backend/sql_runner.py`)**
+  - 35 SQL challenges powered by read-only in-memory SQLite sandboxes across joins, aggregations, window functions, CTEs, and analytics queries.
 - **AI Mock Interviewer — BYOK (`backend/routers/interview.py`, `backend/llm_client.py`)**
-  - **Bring Your Own Key (BYOK):** Students use their own **Google Gemini**, **OpenAI**, or **Groq** API key (never stored on the server; sent per request via `X-LLM-Api-Key`).
-  - **Resume Upload & PII Redaction:** Supports PDF & text resumes (`backend/resume_parser.py`), automatically redacts emails/phones, detects technical skills, and lets students preview or edit extracted text.
-  - **Adaptive Technical Rounds:** Resume Deep-Dive, Resume + Paired CodePulse Python/SQL Live Challenge (with problem statement & table context), and Behavioral & System Design rounds, complete with voice dictation/read-aloud, live elapsed timer, and structured AI scorecard.
-- **Multi-User Accounts & JSON Backups (`backend/routers/auth.py`, `backend/database.py`)**
-  - PBKDF2 password hashing, HMAC-signed session tokens, one-time recovery key reset, guest-to-account progress merge, and full Version 2 JSON export/import (Python & SQL progress, notes, resume, and mock interview scorecards).
+  - **Bring Your Own Key (BYOK):** Supports **Google Gemini**, **OpenAI**, **Anthropic (Claude)**, **OpenRouter**, **Groq**, **DeepSeek**, **Mistral**, and **Custom OpenAI-Compatible HTTPS endpoints** with custom model IDs.
+  - **Resume Upload & PII Redaction:** Supports PDF & text resumes (`backend/resume_parser.py`), automatically redacts emails/phones, preserves dates and metrics, detects skills, and lets students preview or edit extracted text.
+  - **Adaptive Technical Rounds:** Resume Deep-Dive, Resume + Paired CodePulse Challenge (with problem statement & table context), and Behavioral & System Design rounds, complete with voice dictation/read-aloud, elapsed timer, and structured AI scorecard.
+- **Dual Database & Cloud Sync (`backend/database.py`, `backend/routers/auth.py`)**
+  - Uses **PostgreSQL** (`DATABASE_URL` / `POSTGRES_URL`) in serverless production (Vercel + Neon/Supabase) or **SQLite** automatically in local dev / Docker.
+  - Scrypt password & recovery-key hashing, `HS256` JWTs with `token_version` revocation, guest-to-account sync (including saved solutions), and Version 2 JSON backups.
+
+## Deployment Options
+
+### Option 1: Deploy Free & Instant on Vercel + Neon Postgres (Recommended)
+1. Create a free PostgreSQL database on [Neon](https://neon.tech) or [Supabase](https://supabase.com) and copy its `postgresql://...` connection string.
+2. Import `Adi4605/CodePulse` into [Vercel](https://vercel.com) (`vercel.json` + `api/index.py` are pre-configured).
+3. Add these **Environment Variables** in Vercel Project Settings:
+   - `DATABASE_URL` = your Neon/Supabase Postgres URL (`postgresql://...`)
+   - `CODEPULSE_SECRET_KEY` = random 64-char hex string
+   - `CODEPULSE_COOKIE_SECURE` = `true`
+   - `CODEPULSE_TRUST_PROXY` = `true`
+4. Deploy! Frontend loads via Vercel CDN, backend API runs serverless, and Python DSA runs inside each student's browser WebAssembly runtime.
+
+### Option 2: Unified Docker / Render Container
+- Root `Dockerfile` & `render.yaml` build and serve both frontend + backend together with persistent disk `/data/codepulse.db`.
 
 ## Local Setup
 
-### Prerequisites
-- Python 3.11+
-- Node.js 18+
-
-### 1. Backend
 ```powershell
+# 1. Backend (uses local SQLite automatically when DATABASE_URL is unset)
 cd backend
 pip install -r requirements.txt
 uvicorn main:app --host 127.0.0.1 --port 8000 --reload
-```
 
-### 2. Frontend
-```powershell
+# 2. Frontend
 cd frontend
 npm install
 npm run dev -- --host --port 5173
 ```
 
-Open `http://127.0.0.1:5173` in your browser (or use `launch-studio.bat` / `stop-studio.bat` on Windows).
+Open `http://127.0.0.1:5173` (or run `launch-studio.bat` / `stop-studio.bat` on Windows).
 
 ## Running Tests & Lint
 
@@ -51,11 +61,6 @@ npm run lint
 node --test tests/utils.test.mjs
 npm run build
 ```
-
-## Deployment (Docker / Render)
-
-- Root `Dockerfile` builds the Vite frontend bundle and serves both API + SPA cleanly via FastAPI/Uvicorn (`PORT` defaults to `8000`).
-- `render.yaml` is pre-configured for single-service deployment with persistent SQLite disk mount (`/var/data`) and `CODEPULSE_AUTH_SECRET`. See `.env.example` for optional environment variables.
 
 ## License
 

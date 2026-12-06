@@ -9,6 +9,7 @@ import {
 } from '../api/client';
 import { generateSqlLevel3Blank } from '../utils/fadedCodeGenerator';
 import { extractApiError } from '../utils/errorMessage';
+import { executePythonBatchWithFallback, runPyodideTrace } from '../utils/pyodideRunner';
 
 const GUEST_PY_PROGRESS_KEY = 'cp_guest_py_progress_v1';
 const GUEST_SQL_PROGRESS_KEY = 'cp_guest_sql_progress_v1';
@@ -28,12 +29,14 @@ function clearLocalSessionArtifacts() {
       'cp_custom_cases_v1',
       'cp_last_problem_id',
       'cp_last_sql_id',
+      'cp_byok_config_v1',
       GUEST_PY_PROGRESS_KEY,
       GUEST_SQL_PROGRESS_KEY,
       GUEST_NOTES_KEY,
       GUEST_SOLUTIONS_KEY,
       DIRTY_SYNC_KEY,
     ].forEach((k) => window.localStorage.removeItem(k));
+    window.sessionStorage.removeItem('cp_byok_session_v1');
   } catch {
     // ignore storage errors
   }
@@ -500,15 +503,48 @@ const useAppStore = create((set, get) => ({
     const caseIdx = typeof testCaseIndex === 'number' ? testCaseIndex : 0;
     set({ isTracing: true, traceResult: null, currentStep: 0, isPlaying: false, activeTraceCaseIdx: caseIdx });
     try {
-      const res = await traceRun({
-        problem_id: problemId,
-        test_case_index: testCaseIndex,
-        custom_input: customInput,
-        custom_code: customCode,
-      });
-      if (reqId !== _traceReqSeq || get().selectedProblem?.id !== problemId) return res.data;
-      set({ traceResult: res.data, isTracing: false, currentStep: 0 });
-      return res.data;
+      const prob =
+        get().selectedProblem?.id === problemId
+          ? get().selectedProblem
+          : get().days.flatMap((d) => d.problems || []).find((p) => p.id === problemId);
+
+      const codeToRun = customCode !== null && customCode !== undefined ? customCode : prob?.solution_code;
+      if (customCode !== null && customCode !== undefined && !String(customCode).trim()) {
+        throw new Error('Your code editor is empty. Write your Python solution before running Dry-Run.');
+      }
+
+      const rawInput =
+        customInput != null
+          ? customInput
+          : prob?.test_cases?.[caseIdx]?.input ?? prob?.test_cases?.[0]?.input;
+
+      let traceData;
+      if (prob?.function_name && codeToRun && rawInput != null) {
+        try {
+          traceData = await runPyodideTrace(codeToRun, prob.function_name, rawInput);
+        } catch (pyErr) {
+          if (!pyErr?.isRuntimeUnavailable) throw pyErr;
+          const res = await traceRun({
+            problem_id: problemId,
+            test_case_index: testCaseIndex,
+            custom_input: customInput,
+            custom_code: customCode,
+          });
+          traceData = res.data;
+        }
+      } else {
+        const res = await traceRun({
+          problem_id: problemId,
+          test_case_index: testCaseIndex,
+          custom_input: customInput,
+          custom_code: customCode,
+        });
+        traceData = res.data;
+      }
+
+      if (reqId !== _traceReqSeq || get().selectedProblem?.id !== problemId) return traceData;
+      set({ traceResult: traceData, isTracing: false, currentStep: 0 });
+      return traceData;
     } catch (e) {
       const errData = { error: extractApiError(e, 'Trace failed') };
       if (reqId !== _traceReqSeq || get().selectedProblem?.id !== problemId) return errData;
@@ -552,10 +588,10 @@ const useAppStore = create((set, get) => ({
     const reqId = ++_runReqSeq;
     set({ isRunning: true, sandboxResults: null });
     try {
-      const res = await runCode({ code, function_name: functionName, test_cases: testCases, problem_id: problemId });
-      if (reqId !== _runReqSeq || (problemId && get().selectedProblem?.id !== problemId)) return res.data;
-      set({ sandboxResults: res.data, isRunning: false });
-      return res.data;
+      const runData = await executePythonBatchWithFallback(code, functionName, testCases, problemId, runCode);
+      if (reqId !== _runReqSeq || (problemId && get().selectedProblem?.id !== problemId)) return runData;
+      set({ sandboxResults: runData, isRunning: false });
+      return runData;
     } catch (e) {
       const errData = { error: extractApiError(e, 'Run failed') };
       if (reqId !== _runReqSeq || (problemId && get().selectedProblem?.id !== problemId)) return errData;

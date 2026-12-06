@@ -239,7 +239,7 @@ def _load_or_validate_session(uid: str | None, interview_id: str | None, ephemer
         session_obj = dict(ephemeral_session)
         # Prevent cross-user IDOR when persisting migrated/ephemeral sessions under a signed-in user
         eph_id = str(session_obj.get("id") or "")
-        if uid and (not eph_id or _session_id_taken_by_other(eph_id, uid)):
+        if uid and (not eph_id or db.is_mock_interview_owned_by_other(eph_id, uid)):
             session_obj["id"] = f"iv_{uuid.uuid4().hex[:12]}"
         elif not eph_id:
             session_obj["id"] = f"iv_{uuid.uuid4().hex[:12]}"
@@ -263,15 +263,6 @@ def _load_or_validate_session(uid: str | None, interview_id: str | None, ephemer
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="Invalid interview session turn metadata.")
     return session_obj
-
-
-def _session_id_taken_by_other(interview_id: str, uid: str) -> bool:
-    conn = db._connect()
-    try:
-        row = conn.execute("SELECT user_id FROM mock_interviews WHERE id = ?", (interview_id,)).fetchone()
-        return row is not None and row["user_id"] != uid
-    finally:
-        conn.close()
 
 
 @router.post("/turn", dependencies=[Depends(rate_limit("llm_interview", 45, 60))])
