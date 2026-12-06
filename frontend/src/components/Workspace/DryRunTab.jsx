@@ -65,7 +65,7 @@ export default function DryRunTab({ onScroll }) {
   const allCases = [...(selectedProblem?.test_cases || []), ...customCases];
 
   const [selectedTestCase, setSelectedTestCase] = useState(() => activeTraceCaseIdx || 0);
-  const [useCustom, setUseCustom] = useState(false);
+  const [useCustom, setUseCustom] = useState(() => allCases.length === 0);
   const [customInput, setCustomInput] = useState(() =>
     selectedProblem?.test_cases?.[0]?.input ? JSON.stringify(selectedProblem.test_cases[0].input) : '{}'
   );
@@ -85,6 +85,15 @@ export default function DryRunTab({ onScroll }) {
       EditorView.theme({ '&': { fontSize: `${fontSize}px` } }),
       traceHighlightPlugin,
     ];
+    if (editorPrefs?.wordWrapPython) {
+      exts.push(EditorView.lineWrapping);
+    }
+    return exts;
+  }, [editorPrefs?.fontSize, editorPrefs?.wordWrapPython]);
+
+  const previewCmExtensions = useMemo(() => {
+    const fontSize = editorPrefs?.fontSize ?? 13;
+    const exts = [python(), EditorView.theme({ '&': { fontSize: `${fontSize}px` } })];
     if (editorPrefs?.wordWrapPython) {
       exts.push(EditorView.lineWrapping);
     }
@@ -286,7 +295,7 @@ export default function DryRunTab({ onScroll }) {
               <CodeMirror
                 value={userCode}
                 onChange={(val) => setSandboxCode(val)}
-                extensions={[python()]}
+                extensions={previewCmExtensions}
                 theme={oneDark}
                 maxHeight="220px"
                 basicSetup={{ lineNumbers: true, foldGutter: false }}

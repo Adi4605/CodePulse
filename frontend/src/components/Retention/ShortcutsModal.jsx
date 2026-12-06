@@ -13,10 +13,10 @@ const SHORTCUT_GROUPS = [
     ],
   },
   {
-    title: 'Python Sandbox & SQL Studio',
+    title: 'DSA Arena & SQL Studio',
     items: [
-      { keys: ['Ctrl', 'Enter'], label: 'Run all Python test cases or execute SQL query' },
-      { keys: ['Ctrl', 'Shift', 'Enter'], label: 'Step-trace current Python code in Dry-Run Studio' },
+      { keys: ['Ctrl', 'Enter'], label: 'Run all test cases in your selected language (or SQL query)' },
+      { keys: ['Ctrl', 'Shift', 'Enter'], label: 'Step-trace Python code in Dry-Run Studio' },
       { keys: ['Click Chip'], label: 'Click any SQL table or column chip to insert at cursor' },
     ],
   },

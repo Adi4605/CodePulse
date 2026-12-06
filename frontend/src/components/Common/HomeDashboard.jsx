@@ -94,7 +94,7 @@ export default function HomeDashboard() {
                 {user ? `Welcome back, ${user.display_name || user.username}` : 'Welcome back to CodePulse Arena'}
               </h1>
               <p className="text-sm text-[#8b949e] max-w-xl">
-                Build lasting DSA intuition with blank-canvas active recall, trace every execution frame visually, and practice scenario-driven SQL queries.
+                Build lasting DSA intuition with blank-canvas active recall across 5 languages, trace Python execution visually, and practice scenario-driven SQL queries.
               </p>
             </div>
 
@@ -122,7 +122,7 @@ export default function HomeDashboard() {
               <div className="flex items-center justify-between text-xs mb-1.5">
                 <span className="text-[#8b949e] flex items-center gap-1.5">
                   <Code2 size={13} className="text-[#3fb950]" />
-                  Python DSA
+                  DSA Arena
                 </span>
                 <span className="font-mono font-bold text-[#f0f6fc]">
                   {isPyLoading ? '…' : `${pySolved}/${allProblems.length}`}
@@ -235,7 +235,7 @@ export default function HomeDashboard() {
                   className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#238636]/15 hover:bg-[#238636]/25 border border-[#238636]/40 text-[#3fb950] text-xs font-semibold transition-colors"
                 >
                   <Code2 size={13} />
-                  Open Python DSA
+                  Open DSA Arena
                 </button>
               )}
               {resumeSql && (

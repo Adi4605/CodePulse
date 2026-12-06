@@ -26,6 +26,63 @@ class GraphNode {
   }
 }
 
+function listnodeToArray(head) {
+  const out = [];
+  const seen = new Set();
+  let cur = head;
+  while (cur && out.length < 5000) {
+    if (seen.has(cur)) {
+      out.push(`<cycle back to ${cur.val}>`);
+      break;
+    }
+    seen.add(cur);
+    out.push(cur.val);
+    cur = cur.next;
+  }
+  return out;
+}
+
+function treenodeToArray(root) {
+  if (!root) return [];
+  const out = [];
+  const q = [root];
+  const seen = new Set();
+  while (q.length > 0 && out.length < 2000) {
+    const cur = q.shift();
+    if (!cur || seen.has(cur)) {
+      out.push(null);
+    } else {
+      seen.add(cur);
+      out.push(cur.val);
+      q.push(cur.left ?? null);
+      q.push(cur.right ?? null);
+    }
+  }
+  while (out.length > 0 && out[out.length - 1] === null) out.pop();
+  return out;
+}
+
+function graphToAdj(node) {
+  if (!node) return [];
+  const visited = new Map();
+  const q = [node];
+  while (q.length > 0 && visited.size < 2000) {
+    const cur = q.shift();
+    if (!visited.has(cur.val)) {
+      visited.set(cur.val, cur);
+      for (const n of cur.neighbors || []) {
+        if (n) q.push(n);
+      }
+    }
+  }
+  const adj = [];
+  for (let i = 1; i <= visited.size; i += 1) {
+    const item = visited.get(i);
+    adj.push(item ? (item.neighbors || []).map((n) => n.val) : []);
+  }
+  return adj;
+}
+
 function deepClone(val) {
   try {
     return structuredClone(val);
@@ -43,7 +100,7 @@ function formatPrintable(arg) {
   }
 }
 
-function normalizeOutput(val, depth = 0) {
+function normalizeOutput(val, visited = new WeakSet(), depth = 0) {
   if (depth > 200) return '<max_depth>';
   if (val === undefined) return null;
   if (val === null || typeof val === 'boolean' || typeof val === 'string') return val;
@@ -52,30 +109,56 @@ function normalizeOutput(val, depth = 0) {
     if (!Number.isFinite(val)) return val > 0 ? 'Infinity' : '-Infinity';
     return val;
   }
-  if (val instanceof Set) {
-    return Array.from(val).map((v) => normalizeOutput(v, depth + 1));
-  }
-  if (val instanceof Map) {
-    const obj = {};
-    for (const [k, v] of val.entries()) {
-      obj[String(k)] = normalizeOutput(v, depth + 1);
-    }
-    return obj;
-  }
-  if (Array.isArray(val)) {
-    return val.map((v) => normalizeOutput(v, depth + 1));
-  }
+  if (val instanceof ListNode) return listnodeToArray(val);
+  if (val instanceof TreeNode) return treenodeToArray(val);
+  if (val instanceof GraphNode) return graphToAdj(val);
+
   if (typeof val === 'object') {
-    const out = {};
-    for (const [k, v] of Object.entries(val)) {
-      out[k] = normalizeOutput(v, depth + 1);
+    if (visited.has(val)) return '<circular>';
+    visited.add(val);
+    try {
+      if (val instanceof Set) {
+        const items = Array.from(val).map((v) => normalizeOutput(v, visited, depth + 1));
+        return items.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+      }
+      if (val instanceof Map) {
+        const obj = {};
+        for (const [k, v] of val.entries()) {
+          obj[String(k)] = normalizeOutput(v, visited, depth + 1);
+        }
+        return obj;
+      }
+      if (Array.isArray(val)) {
+        return val.map((v) => normalizeOutput(v, visited, depth + 1));
+      }
+      const out = {};
+      for (const [k, v] of Object.entries(val)) {
+        out[k] = normalizeOutput(v, visited, depth + 1);
+      }
+      return out;
+    } finally {
+      visited.delete(val);
     }
-    return out;
   }
   return String(val);
 }
 
-function outputsMatch(actual, expected) {
+function canonicalize(val) {
+  if (Array.isArray(val)) {
+    const items = val.map((v) => canonicalize(v));
+    return items.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  }
+  if (val && typeof val === 'object') {
+    const sorted = {};
+    for (const k of Object.keys(val).sort()) {
+      sorted[k] = canonicalize(val[k]);
+    }
+    return sorted;
+  }
+  return val;
+}
+
+function outputsMatch(actual, expected, ignoreOrder = false) {
   if (typeof actual === 'boolean' || typeof expected === 'boolean') {
     return actual === expected;
   }
@@ -84,9 +167,12 @@ function outputsMatch(actual, expected) {
     return Math.abs(actual - expected) < 1e-6;
   }
   if (Array.isArray(actual) && Array.isArray(expected)) {
+    if (ignoreOrder) {
+      return outputsMatch(canonicalize(actual), canonicalize(expected), false);
+    }
     return (
       actual.length === expected.length &&
-      actual.every((item, idx) => outputsMatch(item, expected[idx]))
+      actual.every((item, idx) => outputsMatch(item, expected[idx], false))
     );
   }
   if (
@@ -99,22 +185,45 @@ function outputsMatch(actual, expected) {
   ) {
     const ak = Object.keys(actual);
     const ek = Object.keys(expected);
-    return ak.length === ek.length && ak.every((k) => Object.prototype.hasOwnProperty.call(expected, k) && outputsMatch(actual[k], expected[k]));
+    return (
+      ak.length === ek.length &&
+      ak.every((k) => Object.prototype.hasOwnProperty.call(expected, k) && outputsMatch(actual[k], expected[k], ignoreOrder))
+    );
   }
   return actual === expected;
 }
 
 function transpileSource(code, language) {
   let src = String(code || '');
+  if (/^\s*import\s+/m.test(src)) {
+    throw new Error('ES module import statements are not supported in single-file arena solutions. Use built-in JS standard library APIs directly.');
+  }
   if (language === 'typescript') {
     src = transform(src, { transforms: ['typescript'] }).code;
   }
-  // Allow users who paste `export function ...` cleanly inside function wrapper
-  src = src.replace(/^\s*export\s+(?:default\s+)?(?=(?:async\s+)?function\b|class\b|const\b|let\b|var\b)/gm, '');
+  // Support users who paste `export function ...`, `export default function ...`, or `module.exports = ...`
+  src = src
+    .replace(/^\s*export\s+default\s+(?=(?:async\s+)?function\b|class\b)/gm, '')
+    .replace(/^\s*export\s+(?=(?:async\s+)?function\b|class\b|const\b|let\b|var\b)/gm, '')
+    .replace(/^\s*export\s*\{[^}]*\}\s*;?/gm, '');
   return src;
 }
 
-function executeBatch({ code, language, function_name: fnName, test_cases: testCases }) {
+function resolveArgList(rawIn, paramNames) {
+  if (Array.isArray(paramNames) && paramNames.length > 0) {
+    return paramNames.map((name) => deepClone(rawIn?.[name]));
+  }
+  return Object.values(rawIn || {}).map((v) => deepClone(v));
+}
+
+function executeBatch({
+  code,
+  language,
+  function_name: fnName,
+  test_cases: testCases,
+  param_names: paramNames,
+  ignore_order: ignoreOrder = false,
+}) {
   if (!IDENT_RE.test(String(fnName || ''))) {
     return { results: [], error: `Invalid function name '${fnName}'.` };
   }
@@ -129,6 +238,14 @@ function executeBatch({ code, language, function_name: fnName, test_cases: testC
     };
   }
 
+  const wrapperPreamble = [
+    '"use strict";',
+    'const indexedDB = undefined;',
+    'const caches = undefined;',
+    'const module = { exports: {} };',
+    'const exports = module.exports;',
+  ].join('\n');
+
   let runnerFactory;
   try {
     runnerFactory = new Function(
@@ -136,20 +253,24 @@ function executeBatch({ code, language, function_name: fnName, test_cases: testC
       'ListNode',
       'TreeNode',
       'GraphNode',
+      'fetch',
+      'XMLHttpRequest',
+      'WebSocket',
+      'importScripts',
+      'postMessage',
+      'self',
+      'globalThis',
       '__cpArgs',
-      `"use strict";
-      const fetch = undefined;
-      const XMLHttpRequest = undefined;
-      const WebSocket = undefined;
-      const importScripts = undefined;
-      const postMessage = undefined;
-      const indexedDB = undefined;
-      const caches = undefined;
-      ${jsSource}
-      if (typeof ${fnName} !== 'function') {
-        throw new Error("Function '${fnName}' not found in your submitted code.");
-      }
-      return ${fnName}(...__cpArgs);`
+      `${wrapperPreamble}\n${jsSource}\n` +
+        `let __cpTarget = typeof ${fnName} === 'function' ? ${fnName} : null;\n` +
+        `if (!__cpTarget && typeof Solution === 'function') {\n` +
+        `  const __cpInst = new Solution();\n` +
+        `  if (typeof __cpInst['${fnName}'] === 'function') __cpTarget = __cpInst['${fnName}'].bind(__cpInst);\n` +
+        `}\n` +
+        `if (!__cpTarget) {\n` +
+        `  throw new Error("Function '${fnName}' not found in your submitted code.");\n` +
+        `}\n` +
+        `return __cpTarget(...__cpArgs);`
     );
   } catch (syntaxErr) {
     return {
@@ -161,7 +282,7 @@ function executeBatch({ code, language, function_name: fnName, test_cases: testC
   const results = [];
   for (const tc of testCases || []) {
     const rawIn = tc?.input || {};
-    const args = Object.values(rawIn).map((v) => deepClone(v));
+    const args = resolveArgList(rawIn, paramNames);
     const logs = [];
     const safeConsole = {
       log: (...items) => logs.push(items.map(formatPrintable).join(' ')),
@@ -173,13 +294,33 @@ function executeBatch({ code, language, function_name: fnName, test_cases: testC
     let actual = null;
     let errStr = null;
     try {
-      const rawOut = runnerFactory(safeConsole, ListNode, TreeNode, GraphNode, args);
+      const rawOut = runnerFactory(
+        safeConsole,
+        ListNode,
+        TreeNode,
+        GraphNode,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        args
+      );
       if (rawOut && typeof rawOut.then === 'function') {
         throw new Error('Async functions/Promises are not supported in synchronous DSA runner.');
       }
       actual = normalizeOutput(rawOut);
     } catch (execErr) {
-      errStr = execErr?.stack ? `${execErr.name || 'Error'}: ${execErr.message}` : String(execErr);
+      const baseMsg = `${execErr?.name || 'Error'}: ${execErr?.message || String(execErr)}`;
+      const lineMatch = String(execErr?.stack || '').match(/<anonymous>:(\d+):(\d+)/);
+      if (lineMatch) {
+        const userLine = Math.max(1, Number(lineMatch[1]) - 7);
+        errStr = `${baseMsg} (near line ${userLine})`;
+      } else {
+        errStr = baseMsg;
+      }
     }
 
     let stdout = logs.join('\n');
@@ -188,7 +329,7 @@ function executeBatch({ code, language, function_name: fnName, test_cases: testC
     }
 
     const expected = tc?.expected;
-    const passed = errStr === null ? outputsMatch(actual, expected) : false;
+    const passed = errStr === null ? outputsMatch(actual, expected, Boolean(ignoreOrder)) : false;
     results.push({
       label: tc?.label || '',
       input: rawIn,

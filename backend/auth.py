@@ -20,25 +20,31 @@ import database as db
 
 _ENV_DB_PATH = os.environ.get("CODEPULSE_DB_PATH", "").strip()
 _SECRET_FILE = (Path(_ENV_DB_PATH).parent / ".secret_key") if _ENV_DB_PATH else (Path(__file__).parent / ".secret_key")
+_CACHED_SECRET_KEY: bytes | None = None
 TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30  # 30 days
 AUTH_COOKIE_NAME = "cp_session"
 
 
 def _get_secret_key() -> bytes:
+    global _CACHED_SECRET_KEY
     env_key = os.environ.get("CODEPULSE_SECRET_KEY", "").strip()
     if env_key:
         return env_key.encode("utf-8")
+    if _CACHED_SECRET_KEY is not None:
+        return _CACHED_SECRET_KEY
     if _SECRET_FILE.exists():
         raw = _SECRET_FILE.read_text(encoding="utf-8").strip()
         if raw:
-            return raw.encode("utf-8")
+            _CACHED_SECRET_KEY = raw.encode("utf-8")
+            return _CACHED_SECRET_KEY
     generated = secrets.token_hex(32)
     try:
         _SECRET_FILE.parent.mkdir(parents=True, exist_ok=True)
         _SECRET_FILE.write_text(generated, encoding="utf-8")
     except OSError:
         pass
-    return generated.encode("utf-8")
+    _CACHED_SECRET_KEY = generated.encode("utf-8")
+    return _CACHED_SECRET_KEY
 
 
 def hash_password(password: str) -> str:

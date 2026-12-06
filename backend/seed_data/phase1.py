@@ -375,7 +375,7 @@ p008 = {
     "function_name": "trap",
     "test_cases": [
         {"label": "Standard", "input": {"height": [0, 1, 0, 2, 1, 0, 1, 3, 2, 1, 2, 1]}, "expected": 6},
-        {"label": "No water", "input": {"height": [3, 1, 2, 4, 0, 1, 3, 2]}, "expected": 13},
+        {"label": "Two valleys", "input": {"height": [3, 1, 2, 4, 0, 1, 3, 2]}, "expected": 8},
         {"label": "Flat", "input": {"height": [4, 2, 0, 3, 2, 5]}, "expected": 9},
     ],
     "status": "not_started",

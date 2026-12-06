@@ -242,5 +242,5 @@ def normalize_output(val: Any) -> Any:
         except TypeError:
             return sorted(items, key=lambda x: (type(x).__name__, repr(x)))
     if isinstance(val, dict):
-        return {k: normalize_output(v) for k, v in val.items()}
+        return {str(k): normalize_output(v) for k, v in val.items()}
     return val

@@ -197,7 +197,7 @@ def normalize_output(val):
         except TypeError:
             return sorted(items, key=lambda x: (type(x).__name__, repr(x)))
     if isinstance(val, dict):
-        return {k: normalize_output(v) for k, v in val.items()}
+        return {str(k): normalize_output(v) for k, v in val.items()}
     return val
 
 ALLOWED_IMPORTS = {
@@ -379,13 +379,16 @@ class IsolatedStepTracer:
             return f"Run: {code_line}"
         return f"Line {lineno}"
 
+_LINKED_LIST_KEYS = {"head", "head1", "head2", "l1", "l2", "list1", "list2", "linked_list", "linkedlist", "list_node", "listnode"}
+
+
 def _prepare_inputs(test_input):
     converted = {}
     for key, val in test_input.items():
         k_lower = key.lower()
-        if k_lower.endswith("_vals") or k_lower == "vals":
+        if k_lower.endswith("_vals") or k_lower == "vals" or k_lower in ("adj_list", "wordlist", "word_list", "edge_list", "edges_list"):
             converted[key] = copy.deepcopy(val)
-        elif isinstance(val, list) and ("head" in k_lower or k_lower.endswith("list")):
+        elif isinstance(val, list) and (k_lower in _LINKED_LIST_KEYS or k_lower.startswith("head")):
             converted[key] = list_to_listnode(val) if val else None
         elif isinstance(val, list) and ("tree" in k_lower or "root" in k_lower):
             converted[key] = list_to_treenode(val)
@@ -395,13 +398,27 @@ def _prepare_inputs(test_input):
             converted[key] = copy.deepcopy(val)
     return converted
 
-def _outputs_match(actual, expected):
+def _canonicalize(val):
+    if isinstance(val, list):
+        items = [_canonicalize(v) for v in val]
+        return sorted(items, key=lambda x: json.dumps(x, sort_keys=True, default=str))
+    if isinstance(val, dict):
+        return {str(k): _canonicalize(v) for k, v in sorted(val.items(), key=lambda kv: str(kv[0]))}
+    return val
+
+def _outputs_match(actual, expected, ignore_order=False):
     if type(actual) is bool or type(expected) is bool:
         return type(actual) is type(expected) and actual == expected
+    if isinstance(actual, (int, float)) and isinstance(expected, (int, float)):
+        if math.isnan(actual) and math.isnan(expected):
+            return True
+        return abs(float(actual) - float(expected)) < 1e-6
     if isinstance(actual, list) and isinstance(expected, list):
-        return len(actual) == len(expected) and all(_outputs_match(a, b) for a, b in zip(actual, expected))
+        if ignore_order:
+            return _outputs_match(_canonicalize(actual), _canonicalize(expected), ignore_order=False)
+        return len(actual) == len(expected) and all(_outputs_match(a, b, ignore_order=False) for a, b in zip(actual, expected))
     if isinstance(actual, dict) and isinstance(expected, dict):
-        return actual.keys() == expected.keys() and all(_outputs_match(actual[k], expected[k]) for k in actual)
+        return actual.keys() == expected.keys() and all(_outputs_match(actual[k], expected[k], ignore_order=ignore_order) for k in actual)
     return actual == expected
 
 def _execute_single(code, function_name, func_args, trace=True):
@@ -440,6 +457,7 @@ def _cp_dispatch(payload_json):
     mode = payload.get("mode", "trace")
     code = payload.get("code", "")
     fn_name = payload.get("function_name", "solution")
+    ignore_order = bool(payload.get("ignore_order", False))
     if mode == "batch":
         cases = payload.get("test_cases") or []
         results = []
@@ -451,7 +469,7 @@ def _cp_dispatch(payload_json):
             except Exception:
                 output, stdout, error = None, "", traceback.format_exc()
             expected = tc.get("expected")
-            passed = _outputs_match(output, expected) if error is None else False
+            passed = _outputs_match(output, expected, ignore_order=ignore_order) if error is None else False
             results.append({
                 "label": tc.get("label", ""),
                 "input": raw_in,

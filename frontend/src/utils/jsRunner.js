@@ -9,7 +9,7 @@ let workerInstance = null;
 let reqSeq = 0;
 const pending = new Map();
 
-function teardownWorker(reasonMsg) {
+function teardownWorker(reasonMsg, onlyId = null) {
   if (workerInstance) {
     try {
       workerInstance.terminate();
@@ -18,9 +18,13 @@ function teardownWorker(reasonMsg) {
     }
     workerInstance = null;
   }
-  pending.forEach(({ reject, timer }) => {
+  pending.forEach(({ reject, timer }, key) => {
     clearTimeout(timer);
-    reject(new Error(reasonMsg));
+    if (onlyId === null || key === onlyId) {
+      reject(new Error(reasonMsg));
+    } else {
+      reject(new Error('Runner restarted after a previous timeout — please click Run Tests again.'));
+    }
   });
   pending.clear();
 }
@@ -49,7 +53,13 @@ function getWorker() {
   return workerInstance;
 }
 
-export function runJsTsBatch(code, language, functionName, testCases) {
+export function runJsTsBatch(
+  code,
+  language,
+  functionName,
+  testCases,
+  { paramNames = null, ignoreOrder = false } = {}
+) {
   return new Promise((resolve, reject) => {
     let worker;
     try {
@@ -61,8 +71,7 @@ export function runJsTsBatch(code, language, functionName, testCases) {
 
     const id = ++reqSeq;
     const timer = setTimeout(() => {
-      pending.delete(id);
-      teardownWorker('Execution timed out after 5 seconds (possible infinite loop).');
+      teardownWorker('Execution timed out after 5 seconds (possible infinite loop).', id);
     }, EXEC_TIMEOUT_MS);
 
     pending.set(id, { resolve, reject, timer });
@@ -73,6 +82,8 @@ export function runJsTsBatch(code, language, functionName, testCases) {
         language,
         function_name: functionName,
         test_cases: testCases,
+        param_names: paramNames,
+        ignore_order: ignoreOrder,
       },
     });
   });

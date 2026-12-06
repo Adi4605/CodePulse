@@ -88,12 +88,13 @@ function runWorkerTask(payload) {
   });
 }
 
-export async function runPyodideBatch(code, functionName, testCases) {
+export async function runPyodideBatch(code, functionName, testCases, ignoreOrder = false) {
   return runWorkerTask({
     mode: 'batch',
     code,
     function_name: functionName,
     test_cases: testCases,
+    ignore_order: Boolean(ignoreOrder),
   });
 }
 
@@ -106,9 +107,16 @@ export async function runPyodideTrace(code, functionName, funcArgs) {
   });
 }
 
-export async function executePythonBatchWithFallback(code, functionName, testCases, problemId, serverRunFn) {
+export async function executePythonBatchWithFallback(
+  code,
+  functionName,
+  testCases,
+  problemId,
+  serverRunFn,
+  ignoreOrder = false
+) {
   try {
-    return await runPyodideBatch(code, functionName, testCases);
+    return await runPyodideBatch(code, functionName, testCases, ignoreOrder);
   } catch (err) {
     if (!err?.isRuntimeUnavailable) throw err;
     const res = await serverRunFn({

@@ -474,6 +474,25 @@ def _ensure_initialized() -> None:
                         flat_days.append(dc)
                         flat_probs.extend(ps)
                     _insert_days_and_problems(conn, flat_days, flat_probs, {})
+            else:
+                # Idempotent patch for previously seeded built-in p008 test case typo (expected: 13 -> 8)
+                p8_row = conn.execute(
+                    "SELECT data_json FROM problems WHERE id = 'p008' AND owner_id = ''"
+                ).fetchone()
+                if p8_row:
+                    try:
+                        p8_data = json.loads(p8_row["data_json"])
+                        tcs = p8_data.get("test_cases") or []
+                        if len(tcs) > 1 and tcs[1].get("expected") == 13 and tcs[1].get("input", {}).get("height") == [3, 1, 2, 4, 0, 1, 3, 2]:
+                            tcs[1]["expected"] = 8
+                            tcs[1]["label"] = "Two valleys"
+                            p8_data["test_cases"] = tcs
+                            conn.execute(
+                                "UPDATE problems SET data_json = ? WHERE id = 'p008' AND owner_id = ''",
+                                (json.dumps(p8_data, ensure_ascii=False),),
+                            )
+                    except Exception:
+                        pass
             conn.commit()
             _INITIALIZED = True
         finally:
@@ -596,13 +615,19 @@ def create_user(
                 raise ValueError("An account with this email already exists.")
 
             user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-            conn.execute(
-                """
-                INSERT INTO users (id, username, username_lower, email, email_lower, display_name, password_hash, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (uid, clean_username, u_lower, clean_email, e_lower, display_name.strip() or clean_username, password_hash, now_iso),
-            )
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO users (id, username, username_lower, email, email_lower, display_name, password_hash, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (uid, clean_username, u_lower, clean_email, e_lower, display_name.strip() or clean_username, password_hash, now_iso),
+                )
+            except Exception as exc:
+                err_low = str(exc).lower()
+                if isinstance(exc, sqlite3.IntegrityError) or "unique" in err_low or "duplicate" in err_low:
+                    raise ValueError("Username or email is already registered.")
+                raise
             if user_count == 0:
                 _migrate_legacy_single_user_data(conn, uid)
             conn.commit()
@@ -722,17 +747,19 @@ def get_workspace_state(user_id: str) -> dict[str, Any]:
 def save_workspace_state(user_id: str, state: dict[str, Any]) -> dict[str, Any]:
     _ensure_initialized()
     now_iso = datetime.now(timezone.utc).isoformat()
+    clean_state = dict(state or {})
+    clean_state.pop("last_merge_conflicts", None)
     with _DB_LOCK:
         conn = _connect()
         try:
             conn.execute(
                 "INSERT OR REPLACE INTO user_workspace_state (user_id, state_json, updated_at) VALUES (?, ?, ?)",
-                (user_id, json.dumps(state, ensure_ascii=False), now_iso),
+                (user_id, json.dumps(clean_state, ensure_ascii=False), now_iso),
             )
             conn.commit()
         finally:
             conn.close()
-    return {"state": state, "updated_at": now_iso}
+    return {"state": clean_state, "updated_at": now_iso}
 
 
 def merge_guest_data(user_id: str, guest_payload: dict[str, Any]) -> dict[str, Any]:
@@ -753,11 +780,13 @@ def merge_guest_data(user_id: str, guest_payload: dict[str, Any]) -> dict[str, A
             skipped_draft_conflicts = sum(
                 1
                 for k, v in guest_drafts.items()
-                if k in server_drafts and str(v or "").strip() and str(v) != str(server_drafts[k])
+                if k in server_drafts and str(server_drafts[k] or "").strip() and str(v or "").strip() and str(v) != str(server_drafts[k])
             )
 
-            merged_drafts = dict(guest_drafts)
-            merged_drafts.update(server_drafts)
+            merged_drafts = dict(server_drafts)
+            for k, v in guest_drafts.items():
+                if not str(merged_drafts.get(k) or "").strip() and str(v or "").strip():
+                    merged_drafts[k] = v
 
             merged_cases = dict(guest_payload.get("custom_cases") or {})
             merged_cases.update(server_state.get("custom_cases") or {})
@@ -773,12 +802,13 @@ def merge_guest_data(user_id: str, guest_payload: dict[str, Any]) -> dict[str, A
                 "last_sql_id": server_state.get("last_sql_id") or guest_payload.get("last_sql_id"),
                 "mode": server_state.get("mode") or guest_payload.get("mode") or "python",
             }
-            if skipped_draft_conflicts:
-                next_state["last_merge_conflicts"] = skipped_draft_conflicts
             conn.execute(
                 "INSERT OR REPLACE INTO user_workspace_state (user_id, state_json, updated_at) VALUES (?, ?, ?)",
                 (user_id, json.dumps(next_state, ensure_ascii=False), now_iso),
             )
+            if skipped_draft_conflicts:
+                next_state = dict(next_state)
+                next_state["last_merge_conflicts"] = skipped_draft_conflicts
 
             for pid, st in (guest_payload.get("python_progress") or {}).items():
                 if st in ("needs_review", "mastered"):
@@ -818,23 +848,37 @@ def merge_guest_data(user_id: str, guest_payload: dict[str, Any]) -> dict[str, A
                     )
             for pid, rec in (guest_payload.get("solutions") or {}).items():
                 if isinstance(rec, dict) and (str(rec.get("code") or "").strip() or isinstance(rec.get("languages"), dict)):
-                    row_exists = conn.execute(
-                        "SELECT 1 FROM user_solutions_v2 WHERE user_id = ? AND problem_id = ?",
+                    existing_row = conn.execute(
+                        "SELECT data_json FROM user_solutions_v2 WHERE user_id = ? AND problem_id = ?",
                         (user_id, pid),
                     ).fetchone()
-                    if not row_exists:
+                    guest_langs = _normalize_solution_languages(rec)
+                    if not existing_row:
                         sol_copy = {
                             "problem_id": pid,
                             "code": str(rec.get("code") or ""),
                             "type": str(rec.get("type") or "python"),
                             "saved_at": str(rec.get("saved_at") or now_iso),
+                            "languages": guest_langs,
                         }
-                        if isinstance(rec.get("languages"), dict):
-                            sol_copy["languages"] = rec["languages"]
                         conn.execute(
                             "INSERT OR REPLACE INTO user_solutions_v2 (user_id, problem_id, data_json) VALUES (?, ?, ?)",
                             (user_id, pid, json.dumps(sol_copy, ensure_ascii=False)),
                         )
+                    elif guest_langs:
+                        srv_rec = json.loads(existing_row["data_json"])
+                        srv_langs = _normalize_solution_languages(srv_rec) if isinstance(srv_rec, dict) else {}
+                        added = False
+                        for lkey, lentry in guest_langs.items():
+                            if lkey not in srv_langs:
+                                srv_langs[lkey] = lentry
+                                added = True
+                        if added:
+                            srv_rec["languages"] = srv_langs
+                            conn.execute(
+                                "INSERT OR REPLACE INTO user_solutions_v2 (user_id, problem_id, data_json) VALUES (?, ?, ?)",
+                                (user_id, pid, json.dumps(srv_rec, ensure_ascii=False)),
+                            )
             conn.commit()
             return next_state
         finally:
@@ -927,17 +971,56 @@ def import_user_backup(user_id: str, backup: dict[str, Any]) -> dict[str, int]:
     with _DB_LOCK:
         conn = _connect()
         try:
+            id_remap: dict[str, str] = {}
+            custom_probs = backup.get("custom_problems") or []
+            if isinstance(custom_probs, list) and custom_probs:
+                safe_customs = []
+                for cp in custom_probs:
+                    if not isinstance(cp, dict) or not cp.get("id"):
+                        continue
+                    old_pid = str(cp["id"])
+                    cp_copy = dict(cp)
+                    existing_owner_row = conn.execute(
+                        "SELECT owner_id FROM problems WHERE id = ?",
+                        (old_pid,),
+                    ).fetchone()
+                    if existing_owner_row and existing_owner_row["owner_id"] != user_id:
+                        new_pid = f"imp_{user_id[:6]}_{uuid.uuid4().hex[:8]}"
+                        cp_copy["id"] = new_pid
+                        id_remap[old_pid] = new_pid
+                    cp_copy["owner_id"] = user_id
+                    safe_customs.append(cp_copy)
+                if safe_customs:
+                    _insert_days_and_problems(conn, [], safe_customs, {}, owner_id=user_id)
+                counts["custom_problems"] = len(safe_customs)
+
             ws = backup.get("workspace_state")
             if isinstance(ws, dict):
+                ws_copy = dict(ws)
+                if id_remap:
+                    if isinstance(ws_copy.get("drafts"), dict):
+                        new_drafts = {}
+                        for dkey, dval in ws_copy["drafts"].items():
+                            base_id, sep, lang_suffix = str(dkey).partition("::")
+                            mapped_key = f"{id_remap.get(base_id, base_id)}{sep}{lang_suffix}"
+                            new_drafts[mapped_key] = dval
+                        ws_copy["drafts"] = new_drafts
+                    if isinstance(ws_copy.get("custom_cases"), dict):
+                        ws_copy["custom_cases"] = {
+                            id_remap.get(k, k): v for k, v in ws_copy["custom_cases"].items()
+                        }
+                    if ws_copy.get("last_problem_id") in id_remap:
+                        ws_copy["last_problem_id"] = id_remap[ws_copy["last_problem_id"]]
                 conn.execute(
                     "INSERT OR REPLACE INTO user_workspace_state (user_id, state_json, updated_at) VALUES (?, ?, ?)",
-                    (user_id, json.dumps(ws, ensure_ascii=False), now_iso),
+                    (user_id, json.dumps(ws_copy, ensure_ascii=False), now_iso),
                 )
             for pid, st in (backup.get("python_progress") or {}).items():
+                target_pid = id_remap.get(pid, pid)
                 if st in ("not_started", "needs_review", "mastered"):
                     conn.execute(
                         "INSERT OR REPLACE INTO user_problem_progress (user_id, problem_id, status, updated_at) VALUES (?, ?, ?, ?)",
-                        (user_id, pid, st, now_iso),
+                        (user_id, target_pid, st, now_iso),
                     )
                     counts["progress"] += 1
             for qid, st in (backup.get("sql_progress") or {}).items():
@@ -948,44 +1031,33 @@ def import_user_backup(user_id: str, backup: dict[str, Any]) -> dict[str, int]:
                     )
                     counts["progress"] += 1
             for pid, content in (backup.get("notes") or {}).items():
+                target_pid = id_remap.get(pid, pid)
                 if isinstance(content, str):
                     conn.execute(
                         "INSERT OR REPLACE INTO user_notes_v2 (user_id, problem_id, content, updated_at) VALUES (?, ?, ?, ?)",
-                        (user_id, pid, content, now_iso),
+                        (user_id, target_pid, content, now_iso),
                     )
                     counts["notes"] += 1
             for pid, rec in (backup.get("solutions") or {}).items():
+                target_pid = id_remap.get(pid, pid)
                 if isinstance(rec, dict):
+                    rec_copy = dict(rec)
+                    rec_copy["problem_id"] = target_pid
                     conn.execute(
                         "INSERT OR REPLACE INTO user_solutions_v2 (user_id, problem_id, data_json) VALUES (?, ?, ?)",
-                        (user_id, pid, json.dumps(rec, ensure_ascii=False)),
+                        (user_id, target_pid, json.dumps(rec_copy, ensure_ascii=False)),
                     )
                     counts["solutions"] += 1
             for pid, rec in (backup.get("retention") or {}).items():
+                target_pid = id_remap.get(pid, pid)
                 if isinstance(rec, dict):
+                    rec_copy = dict(rec)
+                    rec_copy["problem_id"] = target_pid
                     conn.execute(
                         "INSERT OR REPLACE INTO user_retention (user_id, problem_id, data_json) VALUES (?, ?, ?)",
-                        (user_id, pid, json.dumps(rec, ensure_ascii=False)),
+                        (user_id, target_pid, json.dumps(rec_copy, ensure_ascii=False)),
                     )
                     counts["retention"] += 1
-            custom_probs = backup.get("custom_problems") or []
-            if isinstance(custom_probs, list) and custom_probs:
-                safe_customs = []
-                for cp in custom_probs:
-                    if not isinstance(cp, dict) or not cp.get("id"):
-                        continue
-                    cp_copy = dict(cp)
-                    existing_owner_row = conn.execute(
-                        "SELECT owner_id FROM problems WHERE id = ?",
-                        (cp_copy["id"],),
-                    ).fetchone()
-                    if existing_owner_row and existing_owner_row["owner_id"] != user_id:
-                        cp_copy["id"] = f"imp_{user_id[:6]}_{uuid.uuid4().hex[:8]}"
-                    cp_copy["owner_id"] = user_id
-                    safe_customs.append(cp_copy)
-                if safe_customs:
-                    _insert_days_and_problems(conn, [], safe_customs, {}, owner_id=user_id)
-                counts["custom_problems"] = len(safe_customs)
             resume_rec = backup.get("resume")
             if isinstance(resume_rec, dict) and resume_rec.get("sanitized_text"):
                 conn.execute(
@@ -1263,7 +1335,7 @@ def initialize_db(days_data: list[dict], wipe: bool = False) -> dict[str, int]:
             _create_tables(conn)
             if wipe:
                 conn.execute("DELETE FROM days")
-                conn.execute("DELETE FROM problems")
+                conn.execute("DELETE FROM problems WHERE owner_id = ''")
                 conn.execute("DELETE FROM retention")
                 conn.execute("DELETE FROM user_solutions")
                 conn.execute("DELETE FROM sql_progress")
@@ -1440,7 +1512,13 @@ def get_retention_records(user_id: str | None = None) -> dict[str, dict]:
             ).fetchall()
         finally:
             conn.close()
-    return {r["problem_id"]: json.loads(r["data_json"]) for r in rows}
+    out: dict[str, dict] = {}
+    for r in rows:
+        rec = json.loads(r["data_json"])
+        if isinstance(rec, dict):
+            rec["languages"] = _normalize_solution_languages(rec)
+            out[r["problem_id"]] = rec
+    return out
 
 
 def get_retention_due_problems(user_id: str | None = None) -> list[dict]:
@@ -1559,8 +1637,9 @@ def save_user_solution(
         "character_count": len(code),
         "lines_count": len(code.split("\n")),
     }
-    if meta:
-        lang_entry.update(meta)
+    if meta and isinstance(meta, dict):
+        reserved = {"problem_id", "code", "type", "saved_at", "languages"}
+        lang_entry.update({k: v for k, v in meta.items() if k not in reserved})
 
     with _DB_LOCK:
         conn = _connect()
@@ -1635,7 +1714,13 @@ def get_all_user_solutions(user_id: str | None = None) -> dict:
             ).fetchall()
         finally:
             conn.close()
-    return {r["problem_id"]: json.loads(r["data_json"]) for r in rows}
+    out: dict[str, dict] = {}
+    for r in rows:
+        rec = json.loads(r["data_json"])
+        if isinstance(rec, dict):
+            rec["languages"] = _normalize_solution_languages(rec)
+            out[r["problem_id"]] = rec
+    return out
 
 
 # ---------------------------------------------------------------------------

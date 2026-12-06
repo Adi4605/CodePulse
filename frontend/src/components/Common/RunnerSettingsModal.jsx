@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { X, KeyRound, CheckCircle2, AlertTriangle, Loader2, ExternalLink, ShieldCheck, Server } from 'lucide-react';
+import Modal from './Modal';
 import { testJudge0Key } from '../../api/client';
 import { extractApiError } from '../../utils/errorMessage';
 import { isJudge0Configured, loadJudge0Config, saveJudge0Config } from '../../utils/judge0Config';
@@ -9,10 +10,18 @@ export default function RunnerSettingsModal({ isOpen, onClose, initialConfig, on
   const [testing, setTesting] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [statusOk, setStatusOk] = useState(false);
+  const baseUrlInputId = useId();
+  const apiKeyInputId = useId();
 
   if (!isOpen) return null;
 
+  const canTest =
+    cfg.provider === 'custom'
+      ? Boolean(cfg.baseUrl?.trim())
+      : Boolean(cfg.apiKey && cfg.apiKey.trim().length >= 10);
+
   const handleTest = async () => {
+    if (!canTest) return;
     setTesting(true);
     setStatusMsg('');
     try {
@@ -52,12 +61,14 @@ export default function RunnerSettingsModal({ isOpen, onClose, initialConfig, on
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+    <Modal isOpen={isOpen} onClose={onClose} labelledBy="runner-modal-title">
       <div className="w-full max-w-md rounded-xl border border-[#30363d] bg-[#161b22] shadow-2xl overflow-hidden">
         <div className="px-4 py-3 border-b border-[#30363d] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Server size={16} className="text-[#ffa116]" />
-            <h2 className="text-sm font-bold text-white">Java & C++ Compiler Runner (Judge0)</h2>
+            <h2 id="runner-modal-title" className="text-sm font-bold text-white">
+              Java & C++ Compiler Runner (Judge0)
+            </h2>
           </div>
           <button
             type="button"
@@ -76,7 +87,7 @@ export default function RunnerSettingsModal({ isOpen, onClose, initialConfig, on
           </p>
 
           <div>
-            <label className="block text-[11px] font-semibold text-[#c9d1d9] mb-1">Runner Mode</label>
+            <span className="block text-[11px] font-semibold text-[#c9d1d9] mb-1">Runner Mode</span>
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
@@ -105,10 +116,11 @@ export default function RunnerSettingsModal({ isOpen, onClose, initialConfig, on
 
           {cfg.provider === 'custom' ? (
             <div>
-              <label className="block text-[11px] font-semibold text-[#c9d1d9] mb-1">
+              <label htmlFor={baseUrlInputId} className="block text-[11px] font-semibold text-[#c9d1d9] mb-1">
                 Judge0 Base URL (HTTPS)
               </label>
               <input
+                id={baseUrlInputId}
                 type="url"
                 value={cfg.baseUrl}
                 onChange={(e) => setCfg((prev) => ({ ...prev, baseUrl: e.target.value }))}
@@ -132,12 +144,13 @@ export default function RunnerSettingsModal({ isOpen, onClose, initialConfig, on
           )}
 
           <div>
-            <label className="block text-[11px] font-semibold text-[#c9d1d9] mb-1">
+            <label htmlFor={apiKeyInputId} className="block text-[11px] font-semibold text-[#c9d1d9] mb-1">
               {cfg.provider === 'custom' ? 'Optional Auth Token (X-Auth-Token)' : 'RapidAPI Key'}
             </label>
             <div className="relative">
               <KeyRound size={13} className="absolute left-3 top-2.5 text-[#8b949e]" />
               <input
+                id={apiKeyInputId}
                 type="password"
                 value={cfg.apiKey}
                 onChange={(e) => setCfg((prev) => ({ ...prev, apiKey: e.target.value }))}
@@ -180,8 +193,8 @@ export default function RunnerSettingsModal({ isOpen, onClose, initialConfig, on
               <button
                 type="button"
                 onClick={handleTest}
-                disabled={testing}
-                className="gh-btn-secondary px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5"
+                disabled={testing || !canTest}
+                className="gh-btn-secondary px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40"
               >
                 {testing && <Loader2 size={12} className="animate-spin" />}
                 Test Connection
@@ -211,6 +224,6 @@ export default function RunnerSettingsModal({ isOpen, onClose, initialConfig, on
           </div>
         </form>
       </div>
-    </div>
+    </Modal>
   );
 }

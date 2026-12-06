@@ -24,9 +24,12 @@ const TABS = [
 function WorkspaceInner({ selectedProblem }) {
   const activeTab = useAppStore((s) => s.activeTab);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
+  const codeLanguage = useAppStore((s) => s.codeLanguage);
   const updateProblemStatus = useAppStore((s) => s.updateProblemStatus);
 
-  const [isHeaderCompact, setIsHeaderCompact] = useState(false);
+  const [isHeaderCompact, setIsHeaderCompact] = useState(
+    () => typeof window !== 'undefined' && (window.innerWidth < 768 || window.innerHeight < 760)
+  );
   const [showPatternTag, setShowPatternTag] = useState(false);
   const transitionLockUntilRef = useRef(0);
 
@@ -186,20 +189,27 @@ function WorkspaceInner({ selectedProblem }) {
               </div>
 
               {/* Navigation Tabs */}
-              <div className="flex gap-4 mt-3 overflow-x-auto">
+              <div role="tablist" aria-label="Problem views" className="flex gap-4 mt-3 overflow-x-auto no-scrollbar">
                 {TABS.map(({ id, label, icon: Icon }) => (
                   <button
                     key={id}
+                    role="tab"
+                    aria-selected={activeTab === id}
                     type="button"
                     onClick={() => handleTabSwitch(id)}
-                    className={`flex items-center gap-1.5 pb-2.5 text-xs font-medium transition-colors border-b-2 -mb-[1px] ${
+                    className={`shrink-0 whitespace-nowrap flex items-center gap-1.5 pb-2.5 text-xs font-medium transition-colors border-b-2 -mb-[1px] ${
                       activeTab === id
                         ? 'border-[#ffa116] text-white font-semibold'
                         : 'border-transparent text-[#8b949e] hover:text-[#c9d1d9]'
                     }`}
                   >
                     <Icon size={14} className={activeTab === id ? 'text-[#ffa116]' : 'text-[#8b949e]'} />
-                    {label}
+                    <span>{label}</span>
+                    {id === 'dryrun' && codeLanguage !== 'python' && (
+                      <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-[#21262d] text-[#8b949e] border border-[#30363d]">
+                        Py
+                      </span>
+                    )}
                   </button>
                 ))}
               </div>
@@ -238,13 +248,15 @@ function WorkspaceInner({ selectedProblem }) {
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                <div className="flex items-center bg-[#0d1117] border border-[#30363d] rounded-md p-0.5">
+                <div role="tablist" aria-label="Problem views" className="flex items-center bg-[#0d1117] border border-[#30363d] rounded-md p-0.5">
                   {TABS.map(({ id, shortLabel, icon: Icon }) => (
                     <button
                       key={id}
+                      role="tab"
+                      aria-selected={activeTab === id}
                       type="button"
                       onClick={() => handleTabSwitch(id)}
-                      className={`flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
+                      className={`shrink-0 whitespace-nowrap flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
                         activeTab === id
                           ? 'bg-[#21262d] text-[#ffa116]'
                           : 'text-[#8b949e] hover:text-[#c9d1d9]'

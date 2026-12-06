@@ -266,7 +266,13 @@ def test_judge0_key(
 def run_remote_code(
     req: RemoteRunCodeRequest,
     x_judge0_api_key: str | None = Header(default=None),
+    user: dict | None = Depends(get_optional_user),
 ):
+    schema_cases = None
+    if req.problem_id:
+        prob = db.get_problem(req.problem_id, user_id=_uid(user))
+        if prob and prob.get("test_cases"):
+            schema_cases = prob["test_cases"]
     try:
         return run_judge0_batch(
             code=req.code,
@@ -276,6 +282,8 @@ def run_remote_code(
             provider=req.judge0_provider,
             api_key=x_judge0_api_key,
             custom_base_url=req.judge0_base_url,
+            schema_cases=schema_cases,
+            problem_id=req.problem_id,
         )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))

@@ -246,13 +246,16 @@ class IsolatedStepTracer:
         return f"Line {lineno}"
 
 
+_LINKED_LIST_KEYS = {"head", "head1", "head2", "l1", "l2", "list1", "list2", "linked_list", "linkedlist", "list_node", "listnode"}
+
+
 def _prepare_inputs(test_input: dict) -> dict:
     converted: dict[str, Any] = {}
     for key, val in test_input.items():
         k_lower = key.lower()
-        if k_lower.endswith("_vals") or k_lower == "vals":
+        if k_lower.endswith("_vals") or k_lower == "vals" or k_lower in ("adj_list", "wordlist", "word_list", "edge_list", "edges_list"):
             converted[key] = copy.deepcopy(val)
-        elif isinstance(val, list) and ("head" in k_lower or k_lower.endswith("list")):
+        elif isinstance(val, list) and (k_lower in _LINKED_LIST_KEYS or k_lower.startswith("head")):
             converted[key] = list_to_listnode(val) if val else None
         elif isinstance(val, list) and ("tree" in k_lower or "root" in k_lower):
             converted[key] = list_to_treenode(val)

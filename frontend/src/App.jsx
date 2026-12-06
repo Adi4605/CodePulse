@@ -225,7 +225,9 @@ export default function App() {
             >
               <Search size={13} className="text-[#8b949e]" />
               <span className="hidden sm:inline">Revise</span>
-              <span className="text-[10px] text-[#8b949e] font-mono ml-0.5 border border-[#30363d] bg-[#161b22] px-1 rounded">⌘K</span>
+              <span className="text-[10px] text-[#8b949e] font-mono ml-0.5 border border-[#30363d] bg-[#161b22] px-1 rounded">
+                {typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? '⌘K' : 'Ctrl K'}
+              </span>
             </button>
 
             <button
@@ -253,6 +255,7 @@ export default function App() {
             <button
               type="button"
               onClick={toggleFocusMode}
+              aria-label="Toggle Focus Mode"
               className="hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium bg-[#0d1117] hover:bg-[#21262d] text-[#8b949e] hover:text-[#e6edf3] border border-[#30363d] transition-colors"
               title="Enter Focus / Zen Mode (Alt + Z)"
             >
@@ -364,7 +367,7 @@ export default function App() {
             <div className="w-80 max-w-[85vw] h-full bg-[#0d1117] border-r border-[#30363d] flex flex-col shadow-2xl">
               <div className="px-3 py-2 bg-[#161b22] border-b border-[#30363d] flex items-center justify-between">
                 <span className="text-xs font-bold text-white uppercase tracking-wider">
-                  {mode === 'python' ? 'Python DSA Curriculum' : 'SQL Studio Curriculum'}
+                  {mode === 'python' ? 'DSA Arena Curriculum' : 'SQL Studio Curriculum'}
                 </span>
                 <button
                   type="button"

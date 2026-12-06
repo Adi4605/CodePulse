@@ -156,23 +156,56 @@ export default function SandboxTab({ onScroll }) {
 
   const handleLevelChange = (level) => {
     setActiveHint(null);
+    const applyWithDraftGuard = (nextLevel, targetCode, title, msg) => {
+      if (hasSavedDraft && code.trim() && code.trim() !== (targetCode || '').trim()) {
+        requestConfirm({
+          title,
+          message: msg,
+          confirmLabel: 'Replace Draft',
+          onConfirm: () => {
+            setActiveLevel(nextLevel);
+            setSandboxCode(targetCode);
+          },
+        });
+      } else {
+        setActiveLevel(nextLevel);
+        setSandboxCode(targetCode);
+      }
+    };
+
     if (level === 'level3') {
-      setActiveLevel('level3');
-      setSandboxCode(generateLevel3Blank(selectedProblem, codeLanguage));
+      applyWithDraftGuard(
+        'level3',
+        generateLevel3Blank(selectedProblem, codeLanguage),
+        `Load ${langMeta.shortLabel} Blank Canvas?`,
+        `Replacing your current ${langMeta.label} code with the blank starter signature will overwrite your unsaved edits.`
+      );
     } else if (level === 'level2') {
-      setActiveLevel('level2');
-      setSandboxCode(generateLevel2Scaffold(selectedProblem, codeLanguage));
+      applyWithDraftGuard(
+        'level2',
+        generateLevel2Scaffold(selectedProblem, codeLanguage),
+        `Load ${langMeta.shortLabel} Scaffold Recipe?`,
+        `Replacing your current ${langMeta.label} code with the step-by-step scaffold will overwrite your unsaved edits.`
+      );
     } else if (level === 'level1') {
       if (codeLanguage !== 'python') {
         notify('Faded Blanks uses the Python reference template. Try Level 2 Scaffold or Level 3 Blank!', 'info');
         return;
       }
-      setActiveLevel('level1');
-      setSandboxCode(generateLevel1Faded(selectedProblem?.solution_code));
+      applyWithDraftGuard(
+        'level1',
+        generateLevel1Faded(selectedProblem?.solution_code),
+        'Load Level 1 Faded Blanks?',
+        'Replacing your current Python code with Level 1 Faded Blanks will overwrite your unsaved edits.'
+      );
     } else if (level === 'vault') {
       if (savedSolution?.code) {
-        setActiveLevel('vault');
-        setSandboxCode(savedSolution.code);
+        applyWithDraftGuard(
+          'vault',
+          savedSolution.code,
+          `Load Saved ${langMeta.shortLabel} Solution?`,
+          `Loading your passing ${langMeta.shortLabel} Vault solution will overwrite your current unsaved edits.`
+        );
       } else {
         notify(`No saved ${langMeta.shortLabel} solution yet. Pass all test cases to save it to Vault.`, 'warning');
       }
@@ -222,6 +255,10 @@ export default function SandboxTab({ onScroll }) {
       setIsRunnerModalOpen(true);
       return;
     }
+    const targetProbId = selectedProblem.id;
+    const runLang = codeLanguage;
+    const runCodeText = code;
+    const wasAuthed = Boolean(useAppStore.getState().user);
     setIsRightPaneMinimized(false);
     setActiveSideTab('results');
     const casesToRun = testCases.map((tc) => ({
@@ -230,16 +267,24 @@ export default function SandboxTab({ onScroll }) {
       label: tc.label,
     }));
     const resData = await runSandbox(
-      code,
+      runCodeText,
       selectedProblem.function_name,
       casesToRun,
-      selectedProblem.id,
-      codeLanguage,
+      targetProbId,
+      runLang,
       judge0Config
     );
+    const curState = useAppStore.getState();
+    if (
+      curState.selectedProblem?.id !== targetProbId ||
+      curState.codeLanguage !== runLang ||
+      Boolean(curState.user) !== wasAuthed
+    ) {
+      return;
+    }
     const results = resData?.results;
     if (results && results.length > 0 && results.every((r) => r.passed)) {
-      await savePassingSolution(selectedProblem.id, code, codeLanguage);
+      await savePassingSolution(targetProbId, runCodeText, runLang);
       setSavedSuccessMsg(true);
       fireConfettiBurst();
       setTimeout(() => setSavedSuccessMsg(false), 5000);
@@ -350,26 +395,37 @@ export default function SandboxTab({ onScroll }) {
 
   const handleAddCustomCase = ({ customParamValues, customInputStr, customExpectedStr }) => {
     try {
-      let parsedInput = {};
+      const parsedInput = {};
       const paramKeys = Object.keys(customParamValues);
       if (paramKeys.length > 0) {
-        paramKeys.forEach((k) => {
+        for (const k of paramKeys) {
           const raw = (customParamValues[k] ?? '').trim();
+          if (!raw) {
+            throw new Error(`Parameter "${k}" cannot be empty (use valid JSON like [1, 2], "abc", 0, or null).`);
+          }
           try {
             parsedInput[k] = JSON.parse(raw);
           } catch {
-            parsedInput[k] = raw;
+            throw new Error(`Invalid JSON for "${k}": ${raw}. Strings must use double quotes ("abc").`);
           }
-        });
+        }
       } else {
-        parsedInput = JSON.parse(customInputStr);
+        const rawObj = JSON.parse((customInputStr || '').trim() || '{}');
+        if (!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) {
+          throw new Error('Custom input must be a JSON object like {"nums": [1, 2]}.');
+        }
+        Object.assign(parsedInput, rawObj);
       }
 
-      let parsedExpected = null;
+      const expTrim = (customExpectedStr ?? '').trim();
+      if (!expTrim) {
+        throw new Error('Expected Output cannot be empty (use valid JSON like [0, 1], true, 0, or "abc").');
+      }
+      let parsedExpected;
       try {
-        parsedExpected = JSON.parse(customExpectedStr);
+        parsedExpected = JSON.parse(expTrim);
       } catch {
-        parsedExpected = customExpectedStr;
+        throw new Error(`Invalid JSON for Expected Output: ${expTrim}`);
       }
 
       const newCase = {
@@ -380,8 +436,10 @@ export default function SandboxTab({ onScroll }) {
       addCustomCaseForProblem(selectedProblem.id, newCase);
       setSelectedCaseIdx(testCases.length);
       notify('Custom test case added.', 'success', 2000);
+      return true;
     } catch (err) {
-      notify(`Invalid JSON input: ${err.message}`, 'error');
+      notify(err.message || 'Invalid JSON input.', 'error');
+      return false;
     }
   };
 
@@ -407,11 +465,22 @@ export default function SandboxTab({ onScroll }) {
             onChange={(e) => handleLanguageChange(e.target.value)}
             className="px-2.5 py-1 rounded-md text-xs font-semibold bg-[#0d1117] text-[#e6edf3] border border-[#30363d] hover:border-[#58a6ff] focus:outline-none focus:border-[#58a6ff] cursor-pointer"
           >
-            {LANGUAGE_LIST.map((lang) => (
-              <option key={lang.id} value={lang.id}>
-                {lang.label}
-              </option>
-            ))}
+            {LANGUAGE_LIST.map((lang) => {
+              const hasSolved = Boolean(
+                savedRecord?.languages?.[lang.id]?.code ||
+                  (savedRecord?.type === lang.id && savedRecord?.code)
+              );
+              const lDraftKey = getDraftStorageKey(selectedProblem?.id, lang.id);
+              const hasLangDraft = Boolean(
+                lDraftKey && Object.prototype.hasOwnProperty.call(draftCodeById, lDraftKey)
+              );
+              const suffix = hasSolved ? ' ✓' : hasLangDraft ? ' •' : '';
+              return (
+                <option key={lang.id} value={lang.id}>
+                  {lang.label}{suffix}
+                </option>
+              );
+            })}
           </select>
           {langMeta.execution === 'judge0' && (
             <button
@@ -443,6 +512,7 @@ export default function SandboxTab({ onScroll }) {
           <button
             type="button"
             onClick={handleResetDraft}
+            aria-label={`Reset ${langMeta.shortLabel} code draft`}
             className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-[#0d1117] hover:bg-[#21262d] text-[#8b949e] hover:text-[#f85149] border border-[#30363d] transition-colors"
             title="Reset code draft back to Level 3 blank starter"
           >
@@ -455,6 +525,7 @@ export default function SandboxTab({ onScroll }) {
           <button
             type="button"
             onClick={toggleFocusMode}
+            aria-label={isFocusMode ? 'Exit Focus Mode' : 'Enter Focus Mode'}
             className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${
               isFocusMode
                 ? 'bg-[#58a6ff]/15 text-[#79c0ff] border-[#58a6ff]/50'
@@ -510,16 +581,16 @@ export default function SandboxTab({ onScroll }) {
       </div>
 
       {/* Faded Practice Recall Level Bar */}
-      <div className="px-4 py-1.5 bg-[#0d1117] border-b border-[#30363d] flex items-center justify-between flex-wrap gap-2 text-xs">
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <span className="text-[11px] font-semibold text-[#8b949e] uppercase tracking-wider mr-1">
+      <div className="px-4 py-1.5 bg-[#0d1117] border-b border-[#30363d] flex items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+          <span className="text-[11px] font-semibold text-[#8b949e] uppercase tracking-wider mr-1 shrink-0">
             Recall Mode:
           </span>
 
           <button
             type="button"
             onClick={() => handleLevelChange('level3')}
-            className={`px-2.5 py-1 rounded-md font-semibold text-xs transition-all ${
+            className={`shrink-0 whitespace-nowrap px-2.5 py-1 rounded-md font-semibold text-xs transition-all ${
               activeLevel === 'level3'
                 ? 'bg-[#21262d] text-white border border-[#30363d] shadow-xs'
                 : 'text-[#8b949e] hover:text-[#c9d1d9] hover:bg-[#161b22]'
@@ -531,7 +602,7 @@ export default function SandboxTab({ onScroll }) {
           <button
             type="button"
             onClick={() => handleLevelChange('level2')}
-            className={`px-2.5 py-1 rounded-md font-semibold text-xs transition-all ${
+            className={`shrink-0 whitespace-nowrap px-2.5 py-1 rounded-md font-semibold text-xs transition-all ${
               activeLevel === 'level2'
                 ? 'bg-[#21262d] text-white border border-[#30363d] shadow-xs'
                 : 'text-[#8b949e] hover:text-[#c9d1d9] hover:bg-[#161b22]'
@@ -540,24 +611,32 @@ export default function SandboxTab({ onScroll }) {
             📝 Level 2: Scaffold Recipe
           </button>
 
-          {codeLanguage === 'python' && (
-            <button
-              type="button"
-              onClick={() => handleLevelChange('level1')}
-              className={`px-2.5 py-1 rounded-md font-semibold text-xs transition-all ${
-                activeLevel === 'level1'
-                  ? 'bg-[#21262d] text-white border border-[#30363d] shadow-xs'
-                  : 'text-[#8b949e] hover:text-[#c9d1d9] hover:bg-[#161b22]'
-              }`}
-            >
-              🧩 Level 1: Faded Blanks
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => handleLevelChange('level1')}
+            title={codeLanguage !== 'python' ? 'Available for Python 3.12' : 'Practice with key lines masked'}
+            className={`shrink-0 whitespace-nowrap px-2.5 py-1 rounded-md font-semibold text-xs transition-all ${
+              codeLanguage !== 'python'
+                ? 'text-[#6e7681] cursor-not-allowed opacity-60'
+                : activeLevel === 'level1'
+                ? 'bg-[#21262d] text-white border border-[#30363d] shadow-xs'
+                : 'text-[#8b949e] hover:text-[#c9d1d9] hover:bg-[#161b22]'
+            }`}
+          >
+            🧩 Level 1: Faded Blanks
+          </button>
 
           <button
             type="button"
             onClick={() => handleLevelChange('vault')}
-            className={`flex items-center gap-1 px-2.5 py-1 rounded-md font-semibold text-xs transition-all ${
+            title={
+              savedSolution?.code
+                ? `Load your saved ${langMeta.shortLabel} solution`
+                : savedRecord?.languages && Object.keys(savedRecord.languages).length > 0
+                ? `Saved in: ${Object.keys(savedRecord.languages).join(', ')}`
+                : 'Pass all tests to save your solution to Vault'
+            }
+            className={`shrink-0 whitespace-nowrap flex items-center gap-1 px-2.5 py-1 rounded-md font-semibold text-xs transition-all ${
               activeLevel === 'vault'
                 ? 'bg-[#238636] text-white shadow-xs'
                 : savedSolution?.code
@@ -566,24 +645,24 @@ export default function SandboxTab({ onScroll }) {
             }`}
           >
             <Bookmark size={12} />
-            <span>My Saved Code</span>
+            <span>My {langMeta.shortLabel} Vault</span>
             {savedSolution?.code && <span className="w-1.5 h-1.5 rounded-full bg-[#3fb950]" />}
           </button>
 
           <button
             type="button"
             onClick={() => handleLevelChange('optimal')}
-            className={`px-2 py-1 rounded-md font-semibold text-xs transition-all ${
+            className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-md font-semibold text-xs transition-all ${
               activeLevel === 'optimal'
                 ? 'bg-[#ffa116] text-[#0d1117] font-bold'
                 : 'text-[#8b949e] hover:text-[#ffa116] hover:bg-[#161b22]'
             }`}
           >
-            📖 Reference
+            📖 Py Reference
           </button>
         </div>
 
-        <span className="text-[11px] text-[#8b949e] font-mono hidden sm:inline">
+        <span className="text-[11px] text-[#8b949e] font-mono hidden sm:inline shrink-0">
           Ctrl+Enter to Run
         </span>
       </div>
@@ -649,12 +728,13 @@ export default function SandboxTab({ onScroll }) {
       {/* Main Workspace Split */}
       <div className="flex-1 flex overflow-hidden">
         {!isPromptMinimized && (
-          <div className={mobilePane === 'question' ? 'flex w-full md:w-auto h-full shrink-0 [&>*:first-child]:w-full md:[&>*:first-child]:w-auto' : 'hidden md:flex h-full shrink-0'}>
+          <div className={mobilePane === 'question' ? 'flex w-full md:w-auto h-full shrink-0' : 'hidden md:flex h-full shrink-0'}>
             <PythonQuestionPane
               selectedProblem={selectedProblem}
               width={promptPaneWidth}
               isDragging={isDraggingPrompt}
               onMinimize={() => setIsPromptMinimized(true)}
+              onScroll={onScroll}
             />
             <div
               onMouseDown={handlePromptDragStart}
@@ -730,7 +810,7 @@ export default function SandboxTab({ onScroll }) {
 
         {/* Right Test Cases / Results */}
         {!isRightPaneMinimized && (
-          <div className={mobilePane === 'tests' ? 'flex w-full md:w-auto h-full shrink-0 [&>*:last-child]:w-full md:[&>*:last-child]:w-auto' : 'hidden md:flex h-full shrink-0'}>
+          <div className={mobilePane === 'tests' ? 'flex w-full md:w-auto h-full shrink-0' : 'hidden md:flex h-full shrink-0'}>
             <div
               onMouseDown={handleRightDragStart}
               onDoubleClick={resetRightWidth}
@@ -743,6 +823,7 @@ export default function SandboxTab({ onScroll }) {
             </div>
 
             <PythonTestCasesPane
+              key={`${selectedProblem.id}:${initialInputStr}`}
               width={rightPaneWidth}
               isDragging={isDraggingPane}
               onMinimize={() => setIsRightPaneMinimized(true)}
@@ -769,15 +850,17 @@ export default function SandboxTab({ onScroll }) {
         )}
       </div>
 
-      <RunnerSettingsModal
-        isOpen={isRunnerModalOpen}
-        onClose={() => setIsRunnerModalOpen(false)}
-        initialConfig={judge0Config}
-        onSaved={(nextCfg) => {
-          setJudge0Config(nextCfg);
-          notify('Judge0 runner configuration saved in your browser.', 'success', 2400);
-        }}
-      />
+      {isRunnerModalOpen && (
+        <RunnerSettingsModal
+          isOpen={isRunnerModalOpen}
+          onClose={() => setIsRunnerModalOpen(false)}
+          initialConfig={judge0Config}
+          onSaved={(nextCfg) => {
+            setJudge0Config(nextCfg);
+            notify('Judge0 runner configuration saved in your browser.', 'success', 2400);
+          }}
+        />
+      )}
     </div>
   );
 }

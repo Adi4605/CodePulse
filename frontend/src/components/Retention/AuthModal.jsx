@@ -38,6 +38,7 @@ export default function AuthModal() {
   const registerUser = useAppStore((s) => s.registerUser);
   const logoutUser = useAppStore((s) => s.logoutUser);
   const fetchMe = useAppStore((s) => s.fetchMe);
+  const restoreWorkspaceAfterBackup = useAppStore((s) => s.restoreWorkspaceAfterBackup);
   const notify = useAppStore((s) => s.notify);
 
   const [identifier, setIdentifier] = useState('');
@@ -120,7 +121,7 @@ export default function AuthModal() {
       const raw = await file.text();
       const parsed = JSON.parse(raw);
       const res = await importAccountBackup(parsed);
-      await fetchMe();
+      await restoreWorkspaceAfterBackup();
       const c = res.data?.counts || {};
       notify(
         `Restored ${c.progress || 0} statuses, ${c.notes || 0} notes, ${c.solutions || 0} saved solutions.`,

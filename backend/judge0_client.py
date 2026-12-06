@@ -11,6 +11,7 @@ import math
 import re
 import socket
 import ssl
+import threading
 import time
 import urllib.parse
 from typing import Any
@@ -20,6 +21,8 @@ from llm_client import _resolve_verified_public_ip
 DEFAULT_RAPIDAPI_URL = "https://judge0-ce.p.rapidapi.com"
 _FN_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,79}$")
 _LANG_ID_CACHE: dict[str, dict[str, int]] = {}
+_CACHE_LOCK = threading.Lock()
+UNORDERED_PROBLEM_IDS = {"p002", "p003", "p016", "p050", "p052"}
 
 
 def _infer_value_type(values: list[Any]) -> str:
@@ -97,8 +100,11 @@ def _java_type(t: str, is_return: bool = False) -> str:
         "list<string>": "String[]",
         "list<bool>": "boolean[]",
         "list<nullable_int>": "List<Integer>",
+        "list<nullable_double>": "List<Double>",
+        "list<nullable_bool>": "List<Boolean>",
         "list<nullable_string>": "List<String>",
         "list<list<int>>": "List<List<Integer>>" if is_return else "int[][]",
+        "list<list<double>>": "List<List<Double>>" if is_return else "double[][]",
         "list<list<string>>": "List<List<String>>" if is_return else "String[][]",
     }
     return mapping.get(t, "String")
@@ -129,10 +135,16 @@ def _java_cast_expr(t: str, expr: str, is_return_param: bool = False) -> str:
         return f"asBoolArr({expr})"
     if t == "list<nullable_int>":
         return f"asBoxedIntList({expr})"
+    if t == "list<nullable_double>":
+        return f"asBoxedDoubleList({expr})"
+    if t == "list<nullable_bool>":
+        return f"asBoxedBoolList({expr})"
     if t == "list<nullable_string>":
         return f"asStrList({expr})"
     if t == "list<list<int>>":
         return f"asIntList2D({expr})" if is_return_param else f"asIntMat({expr})"
+    if t == "list<list<double>>":
+        return f"asDoubleList2D({expr})" if is_return_param else f"asDoubleMat({expr})"
     if t == "list<list<string>>":
         return f"asStrList2D({expr})" if is_return_param else f"asStrMat({expr})"
     return f"asStr({expr})"
@@ -153,8 +165,11 @@ def _cpp_type(t: str) -> str:
         "list<string>": "vector<string>",
         "list<bool>": "vector<bool>",
         "list<nullable_int>": "vector<optional<int>>",
+        "list<nullable_double>": "vector<optional<double>>",
+        "list<nullable_bool>": "vector<optional<bool>>",
         "list<nullable_string>": "vector<optional<string>>",
         "list<list<int>>": "vector<vector<int>>",
+        "list<list<double>>": "vector<vector<double>>",
         "list<list<string>>": "vector<vector<string>>",
     }
     return mapping.get(t, "string")
@@ -167,12 +182,19 @@ def _cpp_from_jval(t: str, expr: str) -> str:
         "bool": f"__cp_rt::as_bool({expr})",
         "string": f"__cp_rt::as_str({expr})",
         "nullable_int": f"__cp_rt::as_opt_int({expr})",
+        "nullable_bool": f"__cp_rt::as_opt_bool({expr})",
+        "nullable_double": f"__cp_rt::as_opt_double({expr})",
+        "nullable_string": f"__cp_rt::as_opt_str({expr})",
         "list<int>": f"__cp_rt::as_vec_int({expr})",
         "list<double>": f"__cp_rt::as_vec_double({expr})",
         "list<string>": f"__cp_rt::as_vec_str({expr})",
         "list<bool>": f"__cp_rt::as_vec_bool({expr})",
         "list<nullable_int>": f"__cp_rt::as_vec_opt_int({expr})",
+        "list<nullable_double>": f"__cp_rt::as_vec_opt_double({expr})",
+        "list<nullable_bool>": f"__cp_rt::as_vec_opt_bool({expr})",
+        "list<nullable_string>": f"__cp_rt::as_vec_opt_str({expr})",
         "list<list<int>>": f"__cp_rt::as_vec_vec_int({expr})",
+        "list<list<double>>": f"__cp_rt::as_vec_vec_double({expr})",
         "list<list<string>>": f"__cp_rt::as_vec_vec_str({expr})",
     }
     return mapping.get(t, f"__cp_rt::as_str({expr})")
@@ -205,7 +227,7 @@ def wrap_java_code(user_code: str, schema: dict[str, Any]) -> str:
     call_args = []
     for idx, (_pname, ptype) in enumerate(schema["params"]):
         jtype = _java_type(ptype, is_return=False)
-        expr = _java_cast_expr(ptype, f"tc.get({idx})", is_return_param=False)
+        expr = _java_cast_expr(ptype, f"(tc.size() > {idx} ? tc.get({idx}) : null)", is_return_param=False)
         arg_extracts.append(f"                {jtype} arg{idx} = {expr};")
         call_args.append(f"arg{idx}")
 
@@ -312,7 +334,7 @@ public class Main {{
     }}
 
     @SuppressWarnings("unchecked")
-    static List<Object> asList(Object o) {{ return (List<Object>) o; }}
+    static List<Object> asList(Object o) {{ return o instanceof List<?> ? (List<Object>) o : Collections.emptyList(); }}
     static int asInt(Object o) {{ return o == null ? 0 : ((Number) o).intValue(); }}
     static Integer asBoxedInt(Object o) {{ return o == null ? null : ((Number) o).intValue(); }}
     static double asDouble(Object o) {{ return o == null ? 0.0 : ((Number) o).doubleValue(); }}
@@ -351,6 +373,18 @@ public class Main {{
         for (Object x : l) r.add(asBoxedInt(x));
         return r;
     }}
+    static List<Double> asBoxedDoubleList(Object o) {{
+        List<Object> l = asList(o);
+        List<Double> r = new ArrayList<>(l.size());
+        for (Object x : l) r.add(asBoxedDouble(x));
+        return r;
+    }}
+    static List<Boolean> asBoxedBoolList(Object o) {{
+        List<Object> l = asList(o);
+        List<Boolean> r = new ArrayList<>(l.size());
+        for (Object x : l) r.add(asBoxedBool(x));
+        return r;
+    }}
     static List<String> asStrList(Object o) {{
         List<Object> l = asList(o);
         List<String> r = new ArrayList<>(l.size());
@@ -363,6 +397,12 @@ public class Main {{
         for (int i = 0; i < l.size(); i++) r[i] = asIntArr(l.get(i));
         return r;
     }}
+    static double[][] asDoubleMat(Object o) {{
+        List<Object> l = asList(o);
+        double[][] r = new double[l.size()][];
+        for (int i = 0; i < l.size(); i++) r[i] = asDoubleArr(l.get(i));
+        return r;
+    }}
     static String[][] asStrMat(Object o) {{
         List<Object> l = asList(o);
         String[][] r = new String[l.size()][];
@@ -373,6 +413,12 @@ public class Main {{
         List<Object> l = asList(o);
         List<List<Integer>> r = new ArrayList<>(l.size());
         for (Object x : l) r.add(asBoxedIntList(x));
+        return r;
+    }}
+    static List<List<Double>> asDoubleList2D(Object o) {{
+        List<Object> l = asList(o);
+        List<List<Double>> r = new ArrayList<>(l.size());
+        for (Object x : l) r.add(asBoxedDoubleList(x));
         return r;
     }}
     static List<List<String>> asStrList2D(Object o) {{
@@ -402,12 +448,12 @@ public class Main {{
     static String toJson(Object val) {{
         if (val == null) return "null";
         if (val instanceof Boolean || val instanceof Integer || val instanceof Long) return String.valueOf(val);
-        if (val instanceof Double) {{
-            double d = (Double) val;
+        if (val instanceof Float || val instanceof Double) {{
+            double d = ((Number) val).doubleValue();
             if (!Double.isFinite(d)) return esc(String.valueOf(d));
             return String.valueOf(d);
         }}
-        if (val instanceof String) return esc((String) val);
+        if (val instanceof String || val instanceof Character) return esc(String.valueOf(val));
         if (val instanceof int[]) {{
             int[] a = (int[]) val;
             StringBuilder sb = new StringBuilder("[");
@@ -417,12 +463,30 @@ public class Main {{
             }}
             return sb.append("]").toString();
         }}
+        if (val instanceof long[]) {{
+            long[] a = (long[]) val;
+            StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < a.length; i++) {{
+                if (i > 0) sb.append(",");
+                sb.append(a[i]);
+            }}
+            return sb.append("]").toString();
+        }}
+        if (val instanceof float[]) {{
+            float[] a = (float[]) val;
+            StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < a.length; i++) {{
+                if (i > 0) sb.append(",");
+                sb.append(toJson((double) a[i]));
+            }}
+            return sb.append("]").toString();
+        }}
         if (val instanceof double[]) {{
             double[] a = (double[]) val;
             StringBuilder sb = new StringBuilder("[");
             for (int i = 0; i < a.length; i++) {{
                 if (i > 0) sb.append(",");
-                sb.append(a[i]);
+                sb.append(toJson(a[i]));
             }}
             return sb.append("]").toString();
         }}
@@ -435,6 +499,15 @@ public class Main {{
             }}
             return sb.append("]").toString();
         }}
+        if (val instanceof char[]) {{
+            char[] a = (char[]) val;
+            StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < a.length; i++) {{
+                if (i > 0) sb.append(",");
+                sb.append(esc(String.valueOf(a[i])));
+            }}
+            return sb.append("]").toString();
+        }}
         if (val instanceof Object[]) {{
             Object[] a = (Object[]) val;
             StringBuilder sb = new StringBuilder("[");
@@ -444,14 +517,25 @@ public class Main {{
             }}
             return sb.append("]").toString();
         }}
-        if (val instanceof List<?>) {{
-            List<?> l = (List<?>) val;
+        if (val instanceof Collection<?>) {{
+            Collection<?> c = (Collection<?>) val;
             StringBuilder sb = new StringBuilder("[");
-            for (int i = 0; i < l.size(); i++) {{
-                if (i > 0) sb.append(",");
-                sb.append(toJson(l.get(i)));
+            int idx = 0;
+            for (Object item : c) {{
+                if (idx++ > 0) sb.append(",");
+                sb.append(toJson(item));
             }}
             return sb.append("]").toString();
+        }}
+        if (val instanceof Map<?, ?>) {{
+            Map<?, ?> m = (Map<?, ?>) val;
+            StringBuilder sb = new StringBuilder("{{");
+            int idx = 0;
+            for (Map.Entry<?, ?> e : m.entrySet()) {{
+                if (idx++ > 0) sb.append(",");
+                sb.append(esc(String.valueOf(e.getKey()))).append(":").append(toJson(e.getValue()));
+            }}
+            return sb.append("}}").toString();
         }}
         return esc(String.valueOf(val));
     }}
@@ -480,9 +564,10 @@ public class Main {{
             }} finally {{
                 System.setOut(realOut);
             }}
+            cap.flush();
             String captured = baos.toString("UTF-8");
             if (captured.length() > 16384) captured = captured.substring(0, 16384) + "\\n... [truncated]";
-            realOut.println("__CP_CASE__" + "{{\\"actual\\":" + outJson + ",\\"stdout\\":" + esc(captured) + ",\\"error\\":" + (errStr == null ? "null" : esc(errStr)) + "}}");
+            realOut.println("\\n__CP_CASE__" + "{{\\"actual\\":" + outJson + ",\\"stdout\\":" + esc(captured) + ",\\"error\\":" + (errStr == null ? "null" : esc(errStr)) + "}}");
         }}
     }}
 }}
@@ -494,7 +579,7 @@ def wrap_cpp_code(user_code: str, schema: dict[str, Any]) -> str:
     call_args = []
     for idx, (_pname, ptype) in enumerate(schema["params"]):
         ctype = _cpp_type(ptype)
-        expr = _cpp_from_jval(ptype, f"tc[{idx}]")
+        expr = _cpp_from_jval(ptype, f"(tc.size() > {idx} ? tc[{idx}] : __cp_rt::JVal{{}})")
         arg_extracts.append(f"            {ctype} arg{idx} = {expr};")
         call_args.append(f"arg{idx}")
 
@@ -550,6 +635,7 @@ namespace __cp_rt {{
             if (p >= src.size()) return JVal{{}};
             char c = src[p];
             if (c == '[') return parse_arr();
+            if (c == '{{') return parse_obj();
             if (c == '"') {{
                 JVal v; v.kind = JVal::JSTR; v.s = parse_str(); return v;
             }}
@@ -572,12 +658,42 @@ namespace __cp_rt {{
                     else if (e == 't') out.push_back('\\t');
                     else if (e == 'b') out.push_back('\\b');
                     else if (e == 'f') out.push_back('\\f');
-                    else out.push_back(e);
+                    else if (e == 'u' && p + 4 <= src.size()) {{
+                        unsigned int cp = 0;
+                        try {{ cp = static_cast<unsigned int>(stoul(src.substr(p, 4), nullptr, 16)); }} catch (...) {{ cp = 0; }}
+                        p += 4;
+                        if (cp <= 0x7F) out.push_back(static_cast<char>(cp));
+                        else if (cp <= 0x7FF) {{
+                            out.push_back(static_cast<char>(0xC0 | ((cp >> 6) & 0x1F)));
+                            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                        }} else {{
+                            out.push_back(static_cast<char>(0xE0 | ((cp >> 12) & 0x0F)));
+                            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                        }}
+                    }} else out.push_back(e);
                 }} else {{
                     out.push_back(c);
                 }}
             }}
             return out;
+        }}
+        JVal parse_obj() {{
+            ++p;
+            skip_ws();
+            if (p < src.size() && src[p] == '}}') {{ ++p; return JVal{{}}; }}
+            while (p < src.size()) {{
+                skip_ws();
+                if (p < src.size() && src[p] == '"') parse_str();
+                skip_ws();
+                if (p < src.size() && src[p] == ':') ++p;
+                parse();
+                skip_ws();
+                if (p < src.size() && src[p] == ',') {{ ++p; continue; }}
+                if (p < src.size() && src[p] == '}}') {{ ++p; break; }}
+                break;
+            }}
+            return JVal{{}};
         }}
         JVal parse_num() {{
             size_t st = p;
@@ -618,6 +734,18 @@ namespace __cp_rt {{
         if (v.kind == JVal::JNULL) return nullopt;
         return static_cast<int>(v.i);
     }}
+    inline optional<bool> as_opt_bool(const JVal& v) {{
+        if (v.kind == JVal::JNULL) return nullopt;
+        return v.b;
+    }}
+    inline optional<double> as_opt_double(const JVal& v) {{
+        if (v.kind == JVal::JNULL) return nullopt;
+        return v.d;
+    }}
+    inline optional<string> as_opt_str(const JVal& v) {{
+        if (v.kind == JVal::JNULL) return nullopt;
+        return v.s;
+    }}
     inline vector<int> as_vec_int(const JVal& v) {{
         vector<int> r; r.reserve(v.arr.size());
         for (const auto& x : v.arr) r.push_back(as_int(x));
@@ -643,9 +771,29 @@ namespace __cp_rt {{
         for (const auto& x : v.arr) r.push_back(as_opt_int(x));
         return r;
     }}
+    inline vector<optional<double>> as_vec_opt_double(const JVal& v) {{
+        vector<optional<double>> r; r.reserve(v.arr.size());
+        for (const auto& x : v.arr) r.push_back(as_opt_double(x));
+        return r;
+    }}
+    inline vector<optional<bool>> as_vec_opt_bool(const JVal& v) {{
+        vector<optional<bool>> r; r.reserve(v.arr.size());
+        for (const auto& x : v.arr) r.push_back(as_opt_bool(x));
+        return r;
+    }}
+    inline vector<optional<string>> as_vec_opt_str(const JVal& v) {{
+        vector<optional<string>> r; r.reserve(v.arr.size());
+        for (const auto& x : v.arr) r.push_back(as_opt_str(x));
+        return r;
+    }}
     inline vector<vector<int>> as_vec_vec_int(const JVal& v) {{
         vector<vector<int>> r; r.reserve(v.arr.size());
         for (const auto& x : v.arr) r.push_back(as_vec_int(x));
+        return r;
+    }}
+    inline vector<vector<double>> as_vec_vec_double(const JVal& v) {{
+        vector<vector<double>> r; r.reserve(v.arr.size());
+        for (const auto& x : v.arr) r.push_back(as_vec_double(x));
         return r;
     }}
     inline vector<vector<string>> as_vec_vec_str(const JVal& v) {{
@@ -674,15 +822,33 @@ namespace __cp_rt {{
 
     inline string to_json(bool v) {{ return v ? "true" : "false"; }}
     inline string to_json(int v) {{ return to_string(v); }}
+    inline string to_json(unsigned int v) {{ return to_string(v); }}
+    inline string to_json(long v) {{ return to_string(v); }}
+    inline string to_json(unsigned long v) {{ return to_string(v); }}
     inline string to_json(long long v) {{ return to_string(v); }}
+    inline string to_json(unsigned long long v) {{ return to_string(v); }}
+    inline string to_json(float v) {{
+        if (!std::isfinite(v)) return esc(std::isnan(v) ? "NaN" : (v > 0 ? "Infinity" : "-Infinity"));
+        ostringstream os; os << setprecision(9) << v; return os.str();
+    }}
     inline string to_json(double v) {{
-        if (!std::isfinite(v)) return esc("NaN");
+        if (!std::isfinite(v)) return esc(std::isnan(v) ? "NaN" : (v > 0 ? "Infinity" : "-Infinity"));
         ostringstream os; os << setprecision(12) << v; return os.str();
     }}
+    inline string to_json(const char* v) {{ return v ? esc(string(v)) : string("null"); }}
     inline string to_json(const string& v) {{ return esc(v); }}
     template <typename T>
     inline string to_json(const optional<T>& v) {{
         return v.has_value() ? to_json(*v) : string("null");
+    }}
+    inline string to_json(const vector<bool>& vec) {{
+        string out = "[";
+        for (size_t i = 0; i < vec.size(); ++i) {{
+            if (i > 0) out.push_back(',');
+            out += to_json(static_cast<bool>(vec[i]));
+        }}
+        out.push_back(']');
+        return out;
     }}
     template <typename T>
     inline string to_json(const vector<T>& vec) {{
@@ -690,6 +856,18 @@ namespace __cp_rt {{
         for (size_t i = 0; i < vec.size(); ++i) {{
             if (i > 0) out.push_back(',');
             out += to_json(vec[i]);
+        }}
+        out.push_back(']');
+        return out;
+    }}
+    template <typename T>
+    inline string to_json(const set<T>& st) {{
+        string out = "[";
+        bool first = true;
+        for (const auto& item : st) {{
+            if (!first) out.push_back(',');
+            first = false;
+            out += to_json(item);
         }}
         out.push_back(']');
         return out;
@@ -724,13 +902,14 @@ int main() {{
             hasErr = true;
             errStr = "C++ runtime exception";
         }}
+        fflush(nullptr);
         cout.rdbuf(origBuf);
         string captured = capBuf.str();
         if (captured.size() > 16384) captured = captured.substr(0, 16384) + "\\n... [truncated]";
-        cout << "__CP_CASE__{{\\"actual\\":" << outJson
+        cout << "\\n__CP_CASE__{{\\"actual\\":" << outJson
              << ",\\"stdout\\":" << __cp_rt::esc(captured)
              << ",\\"error\\":" << (hasErr ? __cp_rt::esc(errStr) : string("null"))
-             << "}}\\n";
+             << "}}\\n" << flush;
     }}
     return 0;
 }}
@@ -811,9 +990,10 @@ def _pinned_https_request(
 
 
 def _pick_language_ids(base_url: str, headers: dict[str, str]) -> dict[str, int]:
-    cached = _LANG_ID_CACHE.get(base_url)
-    if cached:
-        return cached
+    with _CACHE_LOCK:
+        cached = _LANG_ID_CACHE.get(base_url)
+        if cached:
+            return dict(cached)
     defaults = {"java": 62, "cpp": 54}
     try:
         status, raw = _pinned_https_request("GET", f"{base_url}/languages", headers, timeout=12)
@@ -836,7 +1016,8 @@ def _pick_language_ids(base_url: str, headers: dict[str, str]) -> dict[str, int]
                         if score > best_cpp[0]:
                             best_cpp = (score, lid)
                 defaults = {"java": best_java[1], "cpp": best_cpp[1]}
-                _LANG_ID_CACHE[base_url] = defaults
+                with _CACHE_LOCK:
+                    _LANG_ID_CACHE[base_url] = dict(defaults)
     except Exception:
         pass
     return defaults
@@ -855,7 +1036,16 @@ def _b64_decode(val: str | None) -> str:
         return str(val)
 
 
-def _outputs_match(actual: Any, expected: Any) -> bool:
+def _canonicalize(val: Any) -> Any:
+    if isinstance(val, list):
+        items = [_canonicalize(v) for v in val]
+        return sorted(items, key=lambda x: json.dumps(x, sort_keys=True, default=str))
+    if isinstance(val, dict):
+        return {str(k): _canonicalize(v) for k, v in sorted(val.items(), key=lambda kv: str(kv[0]))}
+    return val
+
+
+def _outputs_match(actual: Any, expected: Any, ignore_order: bool = False) -> bool:
     if type(actual) is bool or type(expected) is bool:
         return type(actual) is type(expected) and actual == expected
     if isinstance(actual, (int, float)) and isinstance(expected, (int, float)):
@@ -863,9 +1053,11 @@ def _outputs_match(actual: Any, expected: Any) -> bool:
             return True
         return abs(float(actual) - float(expected)) < 1e-6
     if isinstance(actual, list) and isinstance(expected, list):
-        return len(actual) == len(expected) and all(_outputs_match(a, b) for a, b in zip(actual, expected))
+        if ignore_order:
+            return _outputs_match(_canonicalize(actual), _canonicalize(expected), ignore_order=False)
+        return len(actual) == len(expected) and all(_outputs_match(a, b, ignore_order=False) for a, b in zip(actual, expected))
     if isinstance(actual, dict) and isinstance(expected, dict):
-        return actual.keys() == expected.keys() and all(_outputs_match(actual[k], expected[k]) for k in actual)
+        return actual.keys() == expected.keys() and all(_outputs_match(actual[k], expected[k], ignore_order=ignore_order) for k in actual)
     return actual == expected
 
 
@@ -894,9 +1086,13 @@ def run_judge0_batch(
     provider: str,
     api_key: str | None,
     custom_base_url: str | None = None,
+    schema_cases: list[dict] | None = None,
+    problem_id: str | None = None,
 ) -> dict[str, Any]:
     base_url, headers = resolve_judge0_endpoint(provider, api_key, custom_base_url)
-    schema = infer_problem_schema(test_cases, function_name)
+    signature_cases = schema_cases if schema_cases else test_cases
+    schema = infer_problem_schema(signature_cases, function_name)
+    ignore_order = bool(problem_id and problem_id in UNORDERED_PROBLEM_IDS)
 
     if language == "java":
         full_source = wrap_java_code(code, schema)
@@ -941,8 +1137,8 @@ def run_judge0_batch(
     # Handle async Judge0 instances that return a token even with wait=true
     token = sub.get("token")
     attempts = 0
-    while (sub.get("status", {}).get("id") in (1, 2)) and token and attempts < 8:
-        time.sleep(0.5)
+    while (sub.get("status", {}).get("id") in (1, 2)) and token and attempts < 14:
+        time.sleep(0.65)
         attempts += 1
         p_status, p_raw = _pinned_https_request(
             "GET",
@@ -950,11 +1146,18 @@ def run_judge0_batch(
             headers,
             timeout=15,
         )
+        if p_status in (401, 403):
+            raise ValueError("Judge0 API key rejected during poll (401/403).")
+        if p_status == 429:
+            raise ValueError("Judge0 rate limit exceeded while polling results (429). Retry in a few seconds.")
         if p_status == 200:
             sub = json.loads(p_raw)
 
     st_id = (sub.get("status") or {}).get("id", 0)
     st_desc = (sub.get("status") or {}).get("description", "Execution Failed")
+
+    if st_id in (1, 2):
+        raise RuntimeError("Judge0 remote queue timed out waiting for compilation/execution. Please retry.")
 
     if st_id == 6:
         compile_err = _b64_decode(sub.get("compile_output")) or st_desc
@@ -966,13 +1169,14 @@ def run_judge0_batch(
 
     parsed_lines: list[dict[str, Any]] = []
     for line in stdout_txt.splitlines():
-        if line.startswith("__CP_CASE__"):
+        marker_idx = line.find("__CP_CASE__")
+        if marker_idx != -1:
             try:
-                parsed_lines.append(json.loads(line[len("__CP_CASE__"):]))
+                parsed_lines.append(json.loads(line[marker_idx + len("__CP_CASE__"):]))
             except Exception:
                 pass
 
-    if not parsed_lines and st_id not in (3,):
+    if not parsed_lines:
         detail = stderr_txt.strip() or msg_txt.strip() or st_desc
         return {"results": [], "error": f"{st_desc}:\n{detail}"}
 
@@ -995,7 +1199,7 @@ def run_judge0_batch(
         else:
             actual = case_out.get("actual")
             case_err = case_out.get("error")
-            passed = _outputs_match(actual, expected) if not case_err else False
+            passed = _outputs_match(actual, expected, ignore_order=ignore_order) if not case_err else False
             results.append({
                 "label": tc.get("label", ""),
                 "input": tc.get("input", {}),

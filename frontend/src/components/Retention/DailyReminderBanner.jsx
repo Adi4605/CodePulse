@@ -73,7 +73,9 @@ export default function DailyReminderBanner() {
         </button>
 
         <button
+          type="button"
           onClick={dismissDailyReminder}
+          aria-label="Dismiss daily reminder"
           className="p-1 hover:bg-[#21262d] rounded-md text-[#8b949e] hover:text-[#e6edf3] transition-colors"
           title="Dismiss reminder for today"
         >

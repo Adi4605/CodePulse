@@ -152,7 +152,9 @@ export default function Sidebar({ onMinimize, onItemSelect }) {
           />
           {search && (
             <button
+              type="button"
               onClick={() => setSearch('')}
+              aria-label="Clear search query"
               className="absolute right-2.5 top-2 text-[#8b949e] hover:text-[#e6edf3]"
             >
               <X size={13} />

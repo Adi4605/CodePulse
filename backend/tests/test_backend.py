@@ -687,7 +687,7 @@ class BackendCoreTests(unittest.TestCase):
             self.assertNotIn("public class Solution", java_src)
             self.assertIn(f"sol.{schema['function_name']}(", cpp_src)
 
-        # 5. Per-language Code Vault preservation on temporary SQLite DB
+        # 5. Per-language Code Vault preservation & guest merge on temporary SQLite DB
         with tempfile.TemporaryDirectory() as tmpdir:
             old_sqlite = db.SQLITE_PATH
             old_init = db._INITIALIZED
@@ -697,7 +697,13 @@ class BackendCoreTests(unittest.TestCase):
                 user = db.create_user("vaultuser", "vault@example.com", "hash_pw", "Vault User")
                 uid = user["id"]
 
-                db.save_user_solution("p001", "def twoSum(nums, target):\n    return [0, 1]", "python", user_id=uid)
+                db.save_user_solution(
+                    "p001",
+                    "def twoSum(nums, target):\n    return [0, 1]",
+                    "python",
+                    meta={"code": "hijack", "type": "ruby"},
+                    user_id=uid,
+                )
                 db.save_user_solution("p001", "function twoSum(nums, target) { return [0, 1]; }", "javascript", user_id=uid)
                 db.save_user_solution("p001", "class Solution { public int[] twoSum(int[] nums, int target) { return new int[]{0,1}; } }", "java", user_id=uid)
 
@@ -706,12 +712,103 @@ class BackendCoreTests(unittest.TestCase):
                 cpp_sol = db.get_user_solution("p001", user_id=uid, language="cpp")
 
                 self.assertIn("def twoSum", py_sol["code"])
+                self.assertNotEqual(py_sol["code"], "hijack")
+                self.assertEqual(py_sol["type"], "python")
                 self.assertIn("function twoSum", js_sol["code"])
                 self.assertIsNone(cpp_sol["code"])
                 self.assertEqual(set(py_sol["languages"].keys()), {"python", "javascript", "java"})
+
+                # Duplicate username raises ValueError cleanly (no unhandled IntegrityError)
+                with self.assertRaises(ValueError):
+                    db.create_user("vaultuser", "other@example.com", "hash_pw", "Dup")
+
+                # Merging guest TypeScript Vault solution preserves existing cloud solutions
+                merged = db.merge_guest_data(
+                    uid,
+                    {
+                        "drafts": {"p001::typescript": "function twoSum() { return []; }"},
+                        "solutions": {
+                            "p001": {
+                                "problem_id": "p001",
+                                "code": "function twoSum(): number[] { return [0, 1]; }",
+                                "type": "typescript",
+                                "saved_at": "2026-01-01T00:00:00Z",
+                            }
+                        },
+                    },
+                )
+                self.assertIn("p001::typescript", merged["drafts"])
+                ts_sol = db.get_user_solution("p001", user_id=uid, language="typescript")
+                self.assertIn("number[]", ts_sol["code"])
+                self.assertEqual(
+                    set(ts_sol["languages"].keys()),
+                    {"python", "javascript", "java", "typescript"},
+                )
             finally:
                 db.SQLITE_PATH = old_sqlite
                 db._INITIALIZED = old_init
+
+    def test_all_56_curriculum_problems_pass_python_sandbox(self):
+        from seed_data.all_days import ALL_DAYS
+
+        probs = [p for d in ALL_DAYS for p in d["problems"]]
+        self.assertEqual(len(probs), 56)
+        failures = []
+        for p in probs:
+            res = run_batch(p["solution_code"], p["function_name"], p.get("test_cases", []))
+            for idx, r in enumerate(res):
+                if not r.get("passed"):
+                    failures.append((p["id"], p["title"], idx, r.get("error"), r.get("expected"), r.get("actual")))
+        self.assertEqual(failures, [])
+
+    def test_audit_hardening_guards(self):
+        import tempfile
+        import auth
+        import judge0_client as j0
+        from models import AddProblemRequest, BackupImportRequest
+
+        # 1. URL XSS and invalid backup shapes rejected at Pydantic validation layer
+        with self.assertRaises(ValidationError):
+            AddProblemRequest(
+                title="XSS Test",
+                external_url="javascript:alert(1)",
+                solution_code="def f(): return 1",
+                function_name="f",
+            )
+        with self.assertRaises(ValidationError):
+            BackupImportRequest(backup={"custom_problems": "not-a-list"})
+        with self.assertRaises(ValidationError):
+            BackupImportRequest(backup={"notes": ["not-a-dict"]})
+
+        # 2. Nullable types and C++ JSON object/unicode/size_t helpers emit clean wrapper code
+        schema = {
+            "function_name": "solve",
+            "params": [("a", "nullable_bool"), ("b", "nullable_double"), ("c", "list<nullable_string>")],
+            "return_type": "int",
+        }
+        cpp_src = j0.wrap_cpp_code("class Solution { public: size_t solve(optional<bool> a, optional<double> b, vector<optional<string>> c) { return c.size(); } };", schema)
+        self.assertIn("__cp_rt::as_opt_bool", cpp_src)
+        self.assertIn("__cp_rt::as_opt_double", cpp_src)
+        self.assertIn("__cp_rt::as_vec_opt_str", cpp_src)
+        self.assertIn("parse_obj()", cpp_src)
+        self.assertIn("to_json(unsigned long long v)", cpp_src)
+
+        # 3. Cached fallback JWT secret stays consistent if _SECRET_FILE cannot be written
+        with tempfile.TemporaryDirectory() as tmpdir:
+            old_file = auth._SECRET_FILE
+            old_cache = auth._CACHED_SECRET_KEY
+            old_env = __import__("os").environ.pop("CODEPULSE_SECRET_KEY", None)
+            try:
+                auth._SECRET_FILE = Path(tmpdir) / "nonexistent_dir_locked" / "nested" / ".secret_key"
+                auth._CACHED_SECRET_KEY = None
+                k1 = auth._get_secret_key()
+                k2 = auth._get_secret_key()
+                self.assertEqual(k1, k2)
+            finally:
+                auth._SECRET_FILE = old_file
+                auth._CACHED_SECRET_KEY = old_cache
+                if old_env is not None:
+                    __import__("os").environ["CODEPULSE_SECRET_KEY"] = old_env
 
 
 if __name__ == "__main__":

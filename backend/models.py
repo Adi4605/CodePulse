@@ -82,8 +82,8 @@ class RetentionReviewRequest(BaseModel):
 
 
 class SaveSolutionRequest(BaseModel):
-    problem_id: str
-    code: str
+    problem_id: str = Field(..., min_length=1, max_length=120)
+    code: str = Field(..., min_length=1, max_length=64_000)
     type: Literal["python", "sql", "javascript", "typescript", "java", "cpp"] = "python"
     meta: Optional[dict] = None
 
@@ -101,27 +101,34 @@ class ScheduleRevisionRequest(BaseModel):
 
 
 class AddProblemRequest(BaseModel):
-    lc_number: int = 0
-    platform: str = "leetcode"
-    platform_ref: str = ""
-    external_url: str = ""
-    description_preview: str = ""
-    title_slug: str = ""
-    tags: list[str] = Field(default_factory=list)
-    title: str
-    difficulty: str = "Medium"
-    pattern: str = "General"
-    tier: str = "custom"
-    day_id: str = "day1"
-    explanation_30sec: str = ""
-    brute_force_note: str = "Exhaustive brute force approach."
-    optimal_approach: str = ""
-    time_complexity: str = "O(n)"
-    space_complexity: str = "O(1)"
-    solution_code: str
-    function_name: str = "solution"
-    test_cases: list[TestCase] = Field(default_factory=list)
+    lc_number: int = Field(default=0, ge=0, le=100_000)
+    platform: str = Field(default="leetcode", max_length=40)
+    platform_ref: str = Field(default="", max_length=80)
+    external_url: str = Field(default="", max_length=500)
+    description_preview: str = Field(default="", max_length=12_000)
+    title_slug: str = Field(default="", max_length=160)
+    tags: list[str] = Field(default_factory=list, max_length=30)
+    title: str = Field(..., min_length=1, max_length=200)
+    difficulty: str = Field(default="Medium", max_length=32)
+    pattern: str = Field(default="General", max_length=80)
+    tier: str = Field(default="custom", max_length=32)
+    day_id: str = Field(default="day1", pattern=r"^day(?:[1-9]|1[0-3])$")
+    explanation_30sec: str = Field(default="", max_length=8000)
+    brute_force_note: str = Field(default="Exhaustive brute force approach.", max_length=4000)
+    optimal_approach: str = Field(default="", max_length=8000)
+    time_complexity: str = Field(default="O(n)", max_length=120)
+    space_complexity: str = Field(default="O(1)", max_length=120)
+    solution_code: str = Field(..., max_length=64_000)
+    function_name: str = Field(default="solution", min_length=1, max_length=80, pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,79}$")
+    test_cases: list[TestCase] = Field(default_factory=list, max_length=50)
     status: Literal["not_started", "needs_review", "mastered"] = "not_started"
+
+    @model_validator(mode="after")
+    def validate_urls(self):
+        url = (self.external_url or "").strip()
+        if url and not (url.startswith("https://") or url.startswith("http://")):
+            raise ValueError("external_url must start with https:// or http://")
+        return self
 
 
 class GuestSyncPayload(BaseModel):
@@ -135,6 +142,13 @@ class GuestSyncPayload(BaseModel):
     sql_progress: dict[str, str] = Field(default_factory=dict)
     notes: dict[str, str] = Field(default_factory=dict)
     solutions: dict[str, dict] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_guest_size(self):
+        encoded = json.dumps(self.model_dump(), ensure_ascii=False)
+        if len(encoded) > 1_500_000:
+            raise ValueError("Guest sync payload exceeds 1.5 MB limit.")
+        return self
 
 
 class RegisterRequest(BaseModel):
@@ -181,13 +195,21 @@ class BackupImportRequest(BaseModel):
         encoded = json.dumps(self.backup, ensure_ascii=False)
         if len(encoded) > 1_500_000:
             raise ValueError("Backup file exceeds 1.5 MB limit.")
-        if len(self.backup.get("custom_problems") or []) > 250:
+        cp = self.backup.get("custom_problems")
+        if cp is not None and not isinstance(cp, list):
+            raise ValueError("Invalid backup format: custom_problems must be a list.")
+        if isinstance(cp, list) and len(cp) > 250:
             raise ValueError("Too many custom problems in backup (max 250).")
-        if len(self.backup.get("notes") or {}) > 500:
-            raise ValueError("Too many notes in backup (max 500).")
-        if len(self.backup.get("solutions") or {}) > 500:
-            raise ValueError("Too many saved solutions in backup (max 500).")
-        if len(self.backup.get("mock_interviews") or []) > 100:
+        for key, max_len in (("notes", 500), ("solutions", 500), ("retention", 1000)):
+            val = self.backup.get(key)
+            if val is not None and not isinstance(val, dict):
+                raise ValueError(f"Invalid backup format: {key} must be an object.")
+            if isinstance(val, dict) and len(val) > max_len:
+                raise ValueError(f"Too many {key} entries in backup (max {max_len}).")
+        iv = self.backup.get("mock_interviews")
+        if iv is not None and not isinstance(iv, list):
+            raise ValueError("Invalid backup format: mock_interviews must be a list.")
+        if isinstance(iv, list) and len(iv) > 100:
             raise ValueError("Too many mock interviews in backup (max 100).")
         return self
 

@@ -61,6 +61,8 @@ export const LANGUAGES = {
   },
 };
 
+export const UNORDERED_PROBLEM_IDS = new Set(['p002', 'p003', 'p016', 'p050', 'p052']);
+
 export const LANGUAGE_LIST = [
   LANGUAGES.python,
   LANGUAGES.javascript,

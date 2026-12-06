@@ -11,13 +11,19 @@ import { generateSqlLevel3Blank } from '../utils/fadedCodeGenerator';
 import { extractApiError } from '../utils/errorMessage';
 import { executePythonBatchWithFallback, runPyodideTrace } from '../utils/pyodideRunner';
 import { runJsTsBatch } from '../utils/jsRunner';
-import { getDraftStorageKey, normalizeLanguage } from '../utils/languages';
+import {
+  UNORDERED_PROBLEM_IDS,
+  getDraftStorageKey,
+  inferProblemSchema,
+  normalizeLanguage,
+} from '../utils/languages';
 
 const GUEST_PY_PROGRESS_KEY = 'cp_guest_py_progress_v1';
 const GUEST_SQL_PROGRESS_KEY = 'cp_guest_sql_progress_v1';
 const GUEST_NOTES_KEY = 'cp_guest_notes_v1';
 const GUEST_SOLUTIONS_KEY = 'cp_guest_solutions_v1';
 const DIRTY_SYNC_KEY = 'cp_dirty_sync_v1';
+const DELETED_DRAFTS_KEY = 'cp_deleted_drafts_v1';
 
 let _workspaceSyncTimer = null;
 let _traceReqSeq = 0;
@@ -31,14 +37,19 @@ function clearLocalSessionArtifacts() {
       'cp_custom_cases_v1',
       'cp_last_problem_id',
       'cp_last_sql_id',
+      'cp_editor_prefs_v1',
+      'cp_mode_v1',
       'cp_byok_config_v1',
+      'cp_judge0_cfg_v1',
       GUEST_PY_PROGRESS_KEY,
       GUEST_SQL_PROGRESS_KEY,
       GUEST_NOTES_KEY,
       GUEST_SOLUTIONS_KEY,
       DIRTY_SYNC_KEY,
+      DELETED_DRAFTS_KEY,
     ].forEach((k) => window.localStorage.removeItem(k));
     window.sessionStorage.removeItem('cp_byok_session_v1');
+    window.sessionStorage.removeItem('cp_judge0_session_v1');
   } catch {
     // ignore storage errors
   }
@@ -75,9 +86,32 @@ function markDirtySync() {
 function clearDirtySync() {
   try {
     window.localStorage.removeItem(DIRTY_SYNC_KEY);
+    window.localStorage.removeItem(DELETED_DRAFTS_KEY);
   } catch {
     // ignore
   }
+}
+
+function readDeletedDrafts() {
+  const arr = safeReadJson(DELETED_DRAFTS_KEY, []);
+  return Array.isArray(arr) ? arr : [];
+}
+
+function recordDeletedDraft(draftKey) {
+  if (!draftKey) return;
+  const setKeys = new Set(readDeletedDrafts());
+  setKeys.add(draftKey);
+  safeWriteJson(DELETED_DRAFTS_KEY, Array.from(setKeys));
+}
+
+function unmarkDeletedDraft(draftKey) {
+  if (!draftKey) return;
+  const existing = readDeletedDrafts();
+  if (!existing.includes(draftKey)) return;
+  safeWriteJson(
+    DELETED_DRAFTS_KEY,
+    existing.filter((k) => k !== draftKey)
+  );
 }
 
 function hasDirtySync() {
@@ -184,6 +218,11 @@ const useAppStore = create((set, get) => ({
       const mergedDrafts = preferLocal
         ? { ...wsState.drafts, ...get().draftCodeById }
         : { ...get().draftCodeById, ...wsState.drafts };
+      if (preferLocal) {
+        for (const delKey of readDeletedDrafts()) {
+          delete mergedDrafts[delKey];
+        }
+      }
       safeWriteJson('cp_drafts_v1', mergedDrafts);
       updates.draftCodeById = mergedDrafts;
       const selPy = get().selectedProblem;
@@ -228,6 +267,31 @@ const useAppStore = create((set, get) => ({
         'info',
         4500
       );
+    }
+  },
+
+  restoreWorkspaceAfterBackup: async () => {
+    clearDirtySync();
+    set({
+      userSavedSolutions: {},
+      userNotesById: {},
+      draftCodeById: {},
+      customCasesById: {},
+    });
+    await get().fetchMe();
+    const selPy = get().selectedProblem;
+    const selSql = get().selectedSqlQuestion;
+    if (selPy?.id) {
+      await Promise.all([
+        get().fetchUserNote(selPy.id),
+        get().fetchUserSolution(selPy.id, get().codeLanguage),
+      ]);
+    }
+    if (selSql?.id) {
+      await Promise.all([
+        get().fetchUserNote(selSql.id),
+        get().fetchUserSolution(selSql.id),
+      ]);
     }
   },
 
@@ -335,6 +399,9 @@ const useAppStore = create((set, get) => ({
       interviewResume: null,
       interviewHistory: [],
       isAuthModalOpen: false,
+      mode: 'python',
+      codeLanguage: 'python',
+      editorPrefs: { fontSize: 13, wordWrapPython: true, quietStudy: false, codeLanguage: 'python' },
     });
     await Promise.all([get().fetchDays(), get().fetchSqlCurriculum()]);
     get().notify('Signed out. Practicing in fresh guest mode.', 'info', 2500);
@@ -412,6 +479,7 @@ const useAppStore = create((set, get) => ({
   customCasesById: safeReadJson('cp_custom_cases_v1', {}),
   saveDraftCode: (id, code) => {
     if (!id) return;
+    unmarkDeletedDraft(id);
     const next = { ...get().draftCodeById, [id]: code };
     set({ draftCodeById: next });
     safeWriteJson('cp_drafts_v1', next);
@@ -422,6 +490,7 @@ const useAppStore = create((set, get) => ({
     const activeLang = normalizeLanguage(language || get().codeLanguage);
     const isSql = get().selectedSqlQuestion?.id === id;
     const draftKey = isSql ? id : getDraftStorageKey(id, activeLang);
+    recordDeletedDraft(draftKey);
     const nextDrafts = { ...get().draftCodeById };
     delete nextDrafts[draftKey];
     safeWriteJson('cp_drafts_v1', nextDrafts);
@@ -622,13 +691,19 @@ const useAppStore = create((set, get) => ({
   runSandbox: async (code, functionName, testCases, problemId = null, language = null, judge0Config = null) => {
     const reqId = ++_runReqSeq;
     const lang = normalizeLanguage(language || get().codeLanguage);
+    const prob =
+      (problemId && get().selectedProblem?.id === problemId)
+        ? get().selectedProblem
+        : get().days.flatMap((d) => d.problems || []).find((p) => p.id === problemId);
+    const ignoreOrder = Boolean(problemId && UNORDERED_PROBLEM_IDS.has(problemId));
+    const paramNames = prob ? inferProblemSchema(prob).params.map((p) => p.name) : null;
     set({ isRunning: true, sandboxResults: null });
     try {
       let runData;
       if (lang === 'python') {
-        runData = await executePythonBatchWithFallback(code, functionName, testCases, problemId, runCode);
+        runData = await executePythonBatchWithFallback(code, functionName, testCases, problemId, runCode, ignoreOrder);
       } else if (lang === 'javascript' || lang === 'typescript') {
-        runData = await runJsTsBatch(code, lang, functionName, testCases);
+        runData = await runJsTsBatch(code, lang, functionName, testCases, { paramNames, ignoreOrder });
       } else {
         const res = await runRemoteCode(
           {
@@ -1090,6 +1165,9 @@ setUnauthorizedHandler(() => {
       sandboxCode: '',
       sqlQueryCode: '',
       interviewHistory: [],
+      mode: 'python',
+      codeLanguage: 'python',
+      editorPrefs: { fontSize: 13, wordWrapPython: true, quietStudy: false, codeLanguage: 'python' },
     });
     state.fetchDays();
     state.fetchSqlCurriculum();

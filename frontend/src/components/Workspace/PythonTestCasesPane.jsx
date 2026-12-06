@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import {
   Play, CheckCircle2, XCircle, Loader2, Terminal, Plus, Trash2, PanelRightClose, Zap
 } from 'lucide-react';
@@ -29,25 +29,31 @@ export default function PythonTestCasesPane({
   const [customParamValues, setCustomParamValues] = useState(initialParamValues);
   const [customInputStr, setCustomInputStr] = useState(initialInputStr);
   const [customExpectedStr, setCustomExpectedStr] = useState(initialExpectedStr);
+  const customIdPrefix = useId();
 
   const currentTestCase = testCases[selectedCaseIdx] || testCases[0];
   const passedCount = sandboxResults?.results?.filter((r) => r.passed).length || 0;
   const totalCount = sandboxResults?.results?.length || 0;
 
   const handleSubmitCustom = () => {
-    onAddCustomCase({ customParamValues, customInputStr, customExpectedStr });
+    const added = onAddCustomCase({ customParamValues, customInputStr, customExpectedStr });
+    if (added) {
+      setCustomExpectedStr('');
+    }
   };
 
   return (
     <div
-      style={{ width: `${width}px` }}
-      className={`shrink-0 flex flex-col bg-[#0d1117] h-full overflow-hidden border-l border-[#30363d] ${
+      style={{ '--pane-w': `${width}px` }}
+      className={`w-full md:w-[var(--pane-w)] shrink-0 flex flex-col bg-[#0d1117] h-full overflow-hidden border-l border-[#30363d] ${
         isDragging ? '' : 'transition-[width] duration-200 ease-out'
       }`}
     >
       {/* Pane Header Tabs + Minimize Button */}
-      <div className="flex items-center border-b border-[#30363d] bg-[#161b22]">
+      <div role="tablist" aria-label="Test cases and results" className="flex items-center border-b border-[#30363d] bg-[#161b22]">
         <button
+          role="tab"
+          aria-selected={activeSideTab === 'cases'}
           type="button"
           onClick={() => setActiveSideTab('cases')}
           className={`flex-1 py-2 text-xs font-semibold text-center transition-colors border-b-2 -mb-[1px] ${
@@ -59,6 +65,8 @@ export default function PythonTestCasesPane({
           Test Cases ({testCases.length})
         </button>
         <button
+          role="tab"
+          aria-selected={activeSideTab === 'results'}
           type="button"
           onClick={() => setActiveSideTab('results')}
           className={`flex-1 py-2 text-xs font-semibold text-center transition-colors border-b-2 -mb-[1px] flex items-center justify-center gap-1.5 ${
@@ -179,8 +187,11 @@ export default function PythonTestCasesPane({
                 <div className="space-y-2">
                   {Object.entries(customParamValues).map(([k, val]) => (
                     <div key={k}>
-                      <label className="text-[11px] font-mono text-[#8b949e] block mb-1">{k} =</label>
+                      <label htmlFor={`${customIdPrefix}-${k}`} className="text-[11px] font-mono text-[#8b949e] block mb-1">
+                        {k} =
+                      </label>
                       <input
+                        id={`${customIdPrefix}-${k}`}
                         type="text"
                         value={val}
                         onChange={(e) => setCustomParamValues((prev) => ({ ...prev, [k]: e.target.value }))}
@@ -191,8 +202,11 @@ export default function PythonTestCasesPane({
                 </div>
               ) : (
                 <div>
-                  <label className="text-[10px] text-[#8b949e] block mb-1">Input (JSON object)</label>
+                  <label htmlFor={`${customIdPrefix}-raw-input`} className="text-[10px] text-[#8b949e] block mb-1">
+                    Input (JSON object)
+                  </label>
                   <input
+                    id={`${customIdPrefix}-raw-input`}
                     type="text"
                     value={customInputStr}
                     onChange={(e) => setCustomInputStr(e.target.value)}
@@ -202,8 +216,11 @@ export default function PythonTestCasesPane({
                 </div>
               )}
               <div>
-                <label className="text-[11px] text-[#8b949e] block mb-1">Expected Output</label>
+                <label htmlFor={`${customIdPrefix}-expected`} className="text-[11px] text-[#8b949e] block mb-1">
+                  Expected Output (JSON)
+                </label>
                 <input
+                  id={`${customIdPrefix}-expected`}
                   type="text"
                   value={customExpectedStr}
                   onChange={(e) => setCustomExpectedStr(e.target.value)}
@@ -223,7 +240,7 @@ export default function PythonTestCasesPane({
         ) : (
           <>
             {!sandboxResults && !isRunning && (
-              <div className="p-8 text-center text-gray-500 text-xs">
+              <div className="p-8 text-center text-[#8b949e] text-xs">
                 <Terminal size={28} className="mx-auto mb-2 opacity-40" />
                 <p>Click <strong>"Run Tests"</strong> (or press Ctrl+Enter) to run all test cases.</p>
               </div>
@@ -291,17 +308,17 @@ export default function PythonTestCasesPane({
                     </div>
 
                     <div>
-                      <span className="text-gray-500 text-[10px] block">Input</span>
+                      <span className="text-[#8b949e] text-[10px] block">Input</span>
                       <span className="text-gray-300 text-[11px] break-all">{JSON.stringify(r.input)}</span>
                     </div>
 
                     <div className="grid grid-cols-2 gap-2">
                       <div>
-                        <span className="text-gray-500 text-[10px] block">Expected</span>
+                        <span className="text-[#8b949e] text-[10px] block">Expected</span>
                         <span className="text-green-400 text-[11px] break-all">{JSON.stringify(r.expected)}</span>
                       </div>
                       <div>
-                        <span className="text-gray-500 text-[10px] block">Your Output</span>
+                        <span className="text-[#8b949e] text-[10px] block">Your Output</span>
                         <span className={r.passed ? 'text-green-400 text-[11px] break-all' : 'text-red-400 text-[11px] break-all'}>
                           {JSON.stringify(r.actual)}
                         </span>
