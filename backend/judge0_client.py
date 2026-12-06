@@ -929,6 +929,10 @@ namespace __cp_rt {{
     inline string to_json(const pair<A, B>& pr) {{
         return "[" + to_json(pr.first) + "," + to_json(pr.second) + "]";
     }}
+    template <typename K>
+    inline string key_json(const K& k) {{ return esc(to_json(k)); }}
+    inline string key_json(const string& k) {{ return esc(k); }}
+    inline string key_json(const char* k) {{ return k ? esc(string(k)) : esc(""); }}
     template <typename K, typename V>
     inline string to_json(const map<K, V>& mp) {{
         string out = "{{";
@@ -936,7 +940,7 @@ namespace __cp_rt {{
         for (const auto& kv : mp) {{
             if (!first) out.push_back(',');
             first = false;
-            out += to_json(kv.first) + ":" + to_json(kv.second);
+            out += key_json(kv.first) + ":" + to_json(kv.second);
         }}
         out.push_back('}}');
         return out;
@@ -948,11 +952,19 @@ namespace __cp_rt {{
         for (const auto& kv : mp) {{
             if (!first) out.push_back(',');
             first = false;
-            out += to_json(kv.first) + ":" + to_json(kv.second);
+            out += key_json(kv.first) + ":" + to_json(kv.second);
         }}
         out.push_back('}}');
         return out;
     }}
+    template <int N> struct _rank : _rank<N - 1> {{}};
+    template <> struct _rank<0> {{}};
+    template <typename T>
+    inline auto trace_json_impl(const T& v, _rank<1>) -> decltype(to_json(v)) {{ return to_json(v); }}
+    template <typename T>
+    inline string trace_json_impl(const T&, _rank<0>) {{ return esc("<object>"); }}
+    template <typename T>
+    inline string trace_json(const T& v) {{ return trace_json_impl(v, _rank<1>{{}}); }}
     inline int& trace_count() {{
         static int c = 0;
         return c;
@@ -1386,22 +1398,154 @@ def run_judge0_batch(
 
 _CLIKE_CTRL_RE = re.compile(r"^\s*(if|else\s+if|else|for|while|switch|try|catch|do)\b")
 _CLIKE_TYPE_PREFIX = (
-    r"(?:const\s+|final\s+|unsigned\s+|long\s+|static\s+|auto\s+|int|double|float|"
-    r"boolean|bool|char|String|string|size_t|vector<[^>]+>|List<[^>]+>|Map<[^>]+>|"
-    r"Set<[^>]+>|unordered_map<[^>]+>|unordered_set<[^>]+>|map<[^>]+>|set<[^>]+>|"
-    r"stack<[^>]+>|queue<[^>]+>)"
+    r"(?:const\s+|final\s+|static\s+)*"
+    r"(?:unsigned\s+long\s+long(?:\s+int)?|long\s+long(?:\s+int)?|unsigned\s+long|unsigned\s+int|"
+    r"long\s+double|long|int|double|float|boolean|bool|char|short|byte|size_t|auto|"
+    r"StringBuilder|StringBuffer|String|string|"
+    r"vector<[^>]+>|List<[^>]+>|ArrayList<[^>]+>|LinkedList<[^>]+>|"
+    r"Map<[^>]+>|HashMap<[^>]+>|Set<[^>]+>|HashSet<[^>]+>|"
+    r"Deque<[^>]+>|ArrayDeque<[^>]+>|PriorityQueue<[^>]+>|"
+    r"unordered_map<[^>]+>|unordered_set<[^>]+>|map<[^>]+>|set<[^>]+>|"
+    r"stack<[^>]+>|queue<[^>]+>|deque<[^>]+>|pair<[^>]+>|ListNode|TreeNode|Node)"
+    r"(?:\s*\*+|\s*&+)?"
 )
-_CLIKE_DECL_RE = re.compile(rf"^\s*{_CLIKE_TYPE_PREFIX}\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:=|;|,|\()")
-_CLIKE_FOR_DECL_RE = re.compile(rf"\bfor\s*\(\s*{_CLIKE_TYPE_PREFIX}\s+([A-Za-z_][A-Za-z0-9_]*)\s*[=:]")
+_CLIKE_DECL_HEADER_RE = re.compile(rf"^\s*{_CLIKE_TYPE_PREFIX}\s+(.+?);?$")
+_CLIKE_FOR_DECL_RE = re.compile(rf"\bfor\s*\(\s*{_CLIKE_TYPE_PREFIX}\s+([^;)]+)")
+
+
+def _extract_clike_decl_vars(line: str, is_for: bool = False) -> list[str]:
+    """Extract all declared variable identifiers from single, multi-var, or for-init statements."""
+    text = (line or "").strip()
+    if is_for:
+        fm = _CLIKE_FOR_DECL_RE.search(text)
+        if not fm:
+            return []
+        clause = fm.group(1).split(":")[0]
+    else:
+        dm = _CLIKE_DECL_HEADER_RE.match(text)
+        if not dm:
+            return []
+        clause = dm.group(1)
+
+    names: list[str] = []
+    depth = 0
+    token = ""
+    expecting = True
+    for ch in clause:
+        if ch in "([{<":
+            if ch == "(" and expecting and token and depth == 0:
+                # Constructor / function prototype like `int twoSum(...)` or `vector<int> ans(n, 0)`
+                if token not in names:
+                    names.append(token)
+                token = ""
+                expecting = False
+            depth += 1
+        elif ch in ")]}>":
+            depth = max(0, depth - 1)
+        elif depth == 0 and ch == ",":
+            if expecting and token and token not in names:
+                names.append(token)
+            token = ""
+            expecting = True
+        elif depth == 0 and expecting:
+            if ch.isalnum() or ch == "_":
+                token += ch
+            elif ch in "*&":
+                continue
+            elif token:
+                if token not in names:
+                    names.append(token)
+                token = ""
+                expecting = False
+    if expecting and token and token not in names:
+        names.append(token)
+    return [n for n in names if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", n)]
+
+
+def _split_clike_if_return(trimmed: str) -> tuple[str, str] | None:
+    if not re.match(r"^if\s*\(", trimmed) or not trimmed.endswith(";"):
+        return None
+    open_idx = trimmed.find("(")
+    depth = 0
+    in_quote = ""
+    prev_ch = ""
+    for idx in range(open_idx, len(trimmed)):
+        ch = trimmed[idx]
+        if in_quote:
+            if ch == in_quote and prev_ch != "\\":
+                in_quote = ""
+            prev_ch = ch
+            continue
+        if ch in ('"', "'"):
+            in_quote = ch
+            prev_ch = ch
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                cond = trimmed[open_idx + 1 : idx]
+                rest = trimmed[idx + 1 :].strip()
+                if re.match(r"^return(?:\s+[\s\S]*)?;$", rest):
+                    return cond, rest
+                return None
+        prev_ch = ch
+    return None
+
+
+def _serialize_trace_val(val: Any, depth: int = 0) -> dict[str, Any]:
+    if depth > 8:
+        return {"type": "primitive", "value": "<max_depth>"}
+    if val is None or isinstance(val, (bool, int, float, str)):
+        return {"type": "primitive", "value": val}
+    if isinstance(val, list):
+        return {"type": "array", "values": [_serialize_trace_val(v, depth + 1) for v in val[:120]]}
+    if isinstance(val, dict):
+        return {
+            "type": "hashmap",
+            "entries": [
+                {"key": _serialize_trace_val(k, depth + 1), "value": _serialize_trace_val(v, depth + 1)}
+                for k, v in list(val.items())[:40]
+            ],
+        }
+    return {"type": "primitive", "value": str(val)}
+
+
+def _serialize_trace_vars(raw_vars: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    return {str(k): _serialize_trace_val(v) for k, v in (raw_vars or {}).items()}
+
+
+def _format_trace_diff(prev_raw: dict[str, Any], cur_raw: dict[str, Any], code_line: str) -> str:
+    changes: list[str] = []
+    for k, v in (cur_raw or {}).items():
+        if k.startswith("__"):
+            continue
+        if k not in prev_raw:
+            changes.append(f"{k} = {json.dumps(v)}")
+        elif prev_raw[k] != v:
+            changes.append(f"{k}: {json.dumps(prev_raw[k])} → {json.dumps(v)}")
+    if changes:
+        return ", ".join(changes[:4])
+    st = (code_line or "").strip()
+    if st.startswith(("if ", "if(", "else if")):
+        return f"Check condition: {st.rstrip('{').strip()}"
+    if st.startswith(("for ", "for(", "while ", "while(")):
+        return f"Next iteration ({st.rstrip('{').strip()})"
+    if st.startswith("return"):
+        return f"Evaluating {st}"
+    return f"Run: {st}" if st else "Step executed"
 
 
 def _instrument_clike_method(user_code: str, language: str, function_name: str, param_names: list[str]) -> str:
     """Safely inject line trace probes inside explicit block statements of the target method."""
     lines = (user_code or "").splitlines()
-    fn_re = re.compile(rf"\b{re.escape(function_name)}\s*\([^)]*\)\s*\{{")
+    fn_re = re.compile(rf"\b{re.escape(function_name)}\s*\([^)]*\)\s*(?:\{{|$)")
+    await_body = False
     in_fn = False
     fn_depth = 0
     seen_vars: list[tuple[str, int]] = [(p, 1) for p in param_names]
+    pending_braceless_vars = False
     out_lines: list[str] = []
 
     def _active_names(cur_depth: int) -> list[str]:
@@ -1409,33 +1553,41 @@ def _instrument_clike_method(user_code: str, language: str, function_name: str, 
         for vn, vd in seen_vars:
             if vd <= cur_depth and vn not in names:
                 names.append(vn)
-        return names[:10]
+        return names[:12]
 
     def _emit_call(line_no: int, code_text: str, vars_snapshot: list[str]) -> str:
         safe_code = json.dumps(code_text.strip()[:120])
         if language == "java":
             pairs = ", ".join(f'"{v}", {v}' for v in vars_snapshot)
             return f"Main.traceEmit({line_no}, {safe_code}{', ' + pairs if pairs else ''});"
-        pairs = ", ".join(f'{{"{v}", __cp_rt::to_json({v})}}' for v in vars_snapshot)
+        pairs = ", ".join(f'{{"{v}", __cp_rt::trace_json({v})}}' for v in vars_snapshot)
         return f"__cp_rt::trace_emit({line_no}, {safe_code}, {{{pairs}}});"
 
     prev_stripped = ""
     for idx, line in enumerate(lines, start=1):
         stripped = line.strip()
-        if not in_fn and fn_re.search(stripped):
-            in_fn = True
-            fn_depth = stripped.count("{") - stripped.count("}")
+        if not in_fn and (await_body or fn_re.search(stripped)):
+            open_b = stripped.count("{")
+            close_b = stripped.count("}")
             out_lines.append(line)
-            if fn_depth > 0:
+            if open_b > close_b:
+                in_fn = True
+                await_body = False
+                fn_depth = open_b - close_b
                 out_lines.append(_emit_call(idx, stripped, _active_names(fn_depth)))
-            prev_stripped = stripped
+            else:
+                await_body = True
+            if stripped:
+                prev_stripped = stripped
             continue
 
         if in_fn:
             open_b = stripped.count("{")
             close_b = stripped.count("}")
             next_depth = fn_depth + open_b - close_b
-            braceless_parent = bool(_CLIKE_CTRL_RE.match(prev_stripped) and not prev_stripped.endswith("{") and not prev_stripped.endswith(";"))
+            braceless_parent = bool(
+                _CLIKE_CTRL_RE.match(prev_stripped) and not prev_stripped.endswith("{") and not prev_stripped.endswith(";")
+            )
             skip_stmt = (
                 not stripped
                 or stripped.startswith("//")
@@ -1448,24 +1600,36 @@ def _instrument_clike_method(user_code: str, language: str, function_name: str, 
             if next_depth < fn_depth:
                 seen_vars = [(vn, vd) for vn, vd in seen_vars if vd <= next_depth]
 
-            for_m = _CLIKE_FOR_DECL_RE.search(stripped)
-            if for_m and next_depth >= 1:
-                vname = for_m.group(1)
-                if all(vn != vname for vn, _ in seen_vars):
-                    seen_vars.append((vname, next_depth))
+            if pending_braceless_vars and not braceless_parent:
+                seen_vars = [(vn, vd) for vn, vd in seen_vars if vd <= next_depth]
+                pending_braceless_vars = False
 
-            decl_m = _CLIKE_DECL_RE.match(stripped)
-            if decl_m and next_depth >= 1:
-                vname = decl_m.group(1)
-                if (
-                    all(vn != vname for vn, _ in seen_vars)
-                    and vname not in ("main", "Solution", function_name)
-                    and "(" not in stripped.split("=")[0]
-                ):
-                    seen_vars.append((vname, next_depth))
+            is_braceless_for = bool(
+                re.match(r"^\s*for\s*\(", stripped) and not stripped.endswith("{") and not stripped.endswith(";")
+            )
+            for vname in _extract_clike_decl_vars(stripped, is_for=True):
+                if next_depth >= 1 and all(vn != vname for vn, _ in seen_vars):
+                    seen_vars.append((vname, next_depth + 1 if is_braceless_for else next_depth))
+            if is_braceless_for:
+                pending_braceless_vars = True
+
+            if "(" not in stripped.split("=")[0]:
+                for vname in _extract_clike_decl_vars(stripped, is_for=False):
+                    if (
+                        next_depth >= 1
+                        and all(vn != vname for vn, _ in seen_vars)
+                        and vname not in ("main", "Solution", function_name)
+                    ):
+                        seen_vars.append((vname, next_depth))
 
             if not skip_stmt and fn_depth >= 1 and next_depth >= 1:
-                if stripped.startswith("return ") or stripped == "return;":
+                if_ret = _split_clike_if_return(stripped)
+                if if_ret:
+                    cond, ret_stmt = if_ret
+                    out_lines.append(
+                        f"if ({cond}) {{ {_emit_call(idx, stripped, _active_names(fn_depth))} {ret_stmt} }}"
+                    )
+                elif stripped.startswith("return ") or stripped == "return;":
                     out_lines.append(_emit_call(idx, stripped, _active_names(fn_depth)))
                     out_lines.append(line)
                 elif stripped.endswith(";") and not _CLIKE_CTRL_RE.match(stripped):
@@ -1521,7 +1685,6 @@ def trace_remote_code(
 
     used_fallback = False
     if exec_out.get("compile_error"):
-        # Fallback cleanly to un-instrumented execution if exotic syntax rejected probes
         used_fallback = True
         full_plain = wrap_java_code(code, schema) if language == "java" else wrap_cpp_code(code, schema)
         exec_out = _execute_wrapped_source(
@@ -1556,49 +1719,66 @@ def trace_remote_code(
             except Exception:
                 pass
 
+    prev_raw = dict(func_args or {})
+    init_summary = ", ".join(f"{k} = {json.dumps(v)}" for k, v in prev_raw.items()) or "initial arguments"
     steps: list[dict[str, Any]] = [
         {
-            "step_number": 1,
+            "step_number": 0,
             "line_number": 1,
             "code_line": f"{function_name}({', '.join(param_names)})",
-            "variables": func_args or {},
-            "step_explanation": f"Call `{function_name}` with initial arguments.",
+            "variables": _serialize_trace_vars(prev_raw),
+            "step_explanation": f"Call `{function_name}` with {init_summary}",
             "event": "call",
         }
     ]
-    step_no = 2
+    step_no = 1
     remaining_err: list[str] = []
     for err_line in stderr_txt.splitlines():
         t_idx = err_line.find("__CP_TRACE__")
         if t_idx != -1:
             try:
                 ev = json.loads(err_line[t_idx + len("__CP_TRACE__"):])
+                cur_raw = ev.get("vars") or {}
+                code_txt = str(ev.get("code") or "")
                 steps.append({
                     "step_number": step_no,
                     "line_number": int(ev.get("line") or 1),
-                    "code_line": str(ev.get("code") or ""),
-                    "variables": ev.get("vars") or {},
-                    "step_explanation": f"Executed line {ev.get('line')}: `{ev.get('code', '')}`",
+                    "code_line": code_txt,
+                    "variables": _serialize_trace_vars(cur_raw),
+                    "step_explanation": _format_trace_diff(prev_raw, cur_raw, code_txt),
                     "event": "line",
                 })
+                prev_raw = cur_raw
                 step_no += 1
             except Exception:
                 pass
         elif err_line.strip():
             remaining_err.append(err_line)
 
-    steps.append({
-        "step_number": step_no,
-        "line_number": steps[-1]["line_number"],
-        "code_line": f"return {json.dumps(final_output)}",
-        "variables": {**(steps[-1]["variables"] or {}), "__return__": final_output},
-        "step_explanation": (
-            f"Finished `{function_name}` ({language.upper()} summary mode) -> returned {json.dumps(final_output)}"
-            if used_fallback
-            else f"`{function_name}` returned {json.dumps(final_output)}"
-        ),
-        "event": "return",
-    })
+    if case_err:
+        steps.append({
+            "step_number": step_no,
+            "line_number": steps[-1]["line_number"],
+            "code_line": str(case_err)[:120],
+            "variables": steps[-1]["variables"] or {},
+            "step_explanation": f"Error: {case_err}",
+            "event": "exception",
+        })
+    else:
+        last_vars = dict(steps[-1]["variables"] or {})
+        last_vars["__return__"] = _serialize_trace_val(final_output)
+        steps.append({
+            "step_number": step_no,
+            "line_number": steps[-1]["line_number"],
+            "code_line": f"return {json.dumps(final_output)}",
+            "variables": last_vars,
+            "step_explanation": (
+                f"Returned {json.dumps(final_output)} ({language.upper()} summary)"
+                if used_fallback
+                else f"Returned {json.dumps(final_output)}"
+            ),
+            "event": "return",
+        })
 
     combined_err = case_err or ("\n".join(remaining_err).strip() if not steps else None)
     return {

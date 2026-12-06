@@ -4,6 +4,9 @@ const POINTER_NAMES = new Set(['i', 'j', 'k', 'left', 'right', 'mid', 'slow', 'f
 
 function unwrapVal(v) {
   if (v === null || v === undefined) return 'None';
+  if (Array.isArray(v)) {
+    return `[${v.map(unwrapVal).join(', ')}]`;
+  }
   if (typeof v === 'object') {
     if (v.type === 'primitive' && 'value' in v) {
       return v.value === null ? 'None' : typeof v.value === 'string' ? `"${v.value}"` : String(v.value);
@@ -20,8 +23,27 @@ function unwrapVal(v) {
     if ('value' in v) {
       return v.value === null ? 'None' : String(v.value);
     }
+    try {
+      return JSON.stringify(v);
+    } catch {
+      return String(v);
+    }
   }
   return typeof v === 'string' ? `"${v}"` : String(v);
+}
+
+function normalizeDescriptor(v) {
+  if (v !== null && typeof v === 'object' && !Array.isArray(v) && typeof v.type === 'string') {
+    return v;
+  }
+  if (v === null || v === undefined || typeof v !== 'object') {
+    return { type: 'primitive', value: v === undefined ? null : v };
+  }
+  if (Array.isArray(v)) {
+    return { type: 'array', values: v };
+  }
+  const entries = Object.entries(v).map(([key, value]) => ({ key, value }));
+  return { type: 'hashmap', entries };
 }
 
 function isValChanged(name, data, prevVars) {
@@ -284,7 +306,9 @@ export default function VariableInspector({ step, prevStep }) {
 
   const vars = step.variables || {};
   const prevVars = prevStep?.variables || null;
-  const entries = Object.entries(vars).filter(([k]) => !k.startsWith('__'));
+  const entries = Object.entries(vars)
+    .filter(([k]) => !k.startsWith('__'))
+    .map(([k, v]) => [k, normalizeDescriptor(v)]);
 
   const primitives = entries.filter(([, d]) => d?.type === 'primitive');
   const complex = entries.filter(([, d]) => d?.type !== 'primitive');

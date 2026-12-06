@@ -707,6 +707,31 @@ class BackendCoreTests(unittest.TestCase):
         )
         self.assertIn("class __CpUserMain", java_main)
         self.assertIn("__CpUserMain sol = new __CpUserMain();", java_main)
+        # C++/Java Dry-Run instrumentation, declaration extraction, key quoting, and typed serialization
+        self.assertEqual(j0._extract_clike_decl_vars("long long ans = 0;"), ["ans"])
+        self.assertEqual(j0._extract_clike_decl_vars("int l = 0, r = nums.size() - 1;"), ["l", "r"])
+        self.assertEqual(j0._extract_clike_decl_vars("for (int i = 0; i < n; i++)", is_for=True), ["i"])
+        cpp_braceless = j0._instrument_clike_method(
+            "class Solution {\npublic:\n    int f(vector<int>& nums) {\n        long long total = 0;\n        for (int i = 0; i < (int)nums.size(); i++)\n            total += nums[i];\n        if (total > 0) return (int)total;\n        return 0;\n    }\n};",
+            "cpp",
+            "f",
+            ["nums"],
+        )
+        self.assertIn('{"total", __cp_rt::trace_json(total)}', cpp_braceless)
+        self.assertNotIn("trace_json(long)", cpp_braceless)
+        self.assertIn("if (total > 0) {", cpp_braceless)
+        # Ensure `i` from braceless for-loop does not leak into the subsequent if/return trace probe
+        post_if = cpp_braceless.split("if (total > 0)", 1)[1]
+        self.assertNotIn("trace_json(i)", post_if)
+        self.assertIn("key_json(kv.first)", cpp_standalone)
+        typed_vars = j0._serialize_trace_vars({"ans": 42, "nums": [2, 7], "seen": {"2": 0}})
+        self.assertEqual(typed_vars["ans"], {"type": "primitive", "value": 42})
+        self.assertEqual(typed_vars["nums"]["type"], "array")
+        self.assertEqual(typed_vars["seen"]["type"], "hashmap")
+        self.assertEqual(typed_vars["seen"]["entries"][0]["key"]["value"], "2")
+        diff_line = j0._format_trace_diff({"l": 0, "seen": {}}, {"l": 1, "seen": {"2": 0}}, "l++;")
+        self.assertIn("l: 0", diff_line)
+        self.assertIn("seen: {}", diff_line)
 
         # 4. Schema inference & Java/C++ wrapping across all 56 problems
         all_probs = [p for d in ALL_DAYS for p in d["problems"]]

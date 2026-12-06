@@ -1,5 +1,11 @@
 /* Browser-isolated Web Worker for zero-server JavaScript & TypeScript execution. */
 import { transform } from 'sucrase';
+import {
+  formatTraceStepDiff,
+  instrumentJsForTrace,
+  serializeTraceValue,
+  serializeTraceVars,
+} from '../utils/jsTraceUtils';
 
 const MAX_STDOUT_CHARS = 32768;
 const IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -345,106 +351,6 @@ function executeBatch({
   return { results };
 }
 
-function instrumentJsForTrace(jsSource, fnName, paramNames) {
-  const lines = String(jsSource || '').split('\n');
-  const escapedFn = fnName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const fnDeclRe = new RegExp(
-    `(?:function\\s+${escapedFn}\\s*\\(|\\b${escapedFn}\\s*\\([^)]*\\)\\s*\\{|\\b(?:const|let|var)\\s+${escapedFn}\\s*=)`
-  );
-  const ctrlRe = /^\s*(if|else\s+if|else|for|while|switch|try|catch|do)\b/;
-  const declRe = /^\s*(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/;
-  const forDeclRe = /\bfor\s*\(\s*(?:let|var|const)\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/;
-
-  let inFn = false;
-  let fnDepth = 0;
-  let vars = (paramNames || []).map((p) => ({ name: p, depth: 1 }));
-  let prevTrim = '';
-  const out = [];
-
-  const activeVarList = (maxD) => {
-    const uniq = [];
-    for (const item of vars) {
-      if (item.depth <= maxD && !uniq.includes(item.name)) uniq.push(item.name);
-    }
-    return uniq.slice(0, 12);
-  };
-
-  const makeSnapStmt = (lineNo, codeText, names) => {
-    const kvParts = names.map((n) => `try{__o[${JSON.stringify(n)}]=${n}}catch(_){}`).join(';');
-    return `__cpSnap(${lineNo},${JSON.stringify(codeText.trim().slice(0, 120))},(()=>{const __o={};${kvParts};return __o;})());`;
-  };
-
-  for (let idx = 0; idx < lines.length; idx += 1) {
-    const lineNo = idx + 1;
-    const rawLine = lines[idx];
-    const trimmed = rawLine.trim();
-
-    if (!inFn && fnDeclRe.test(trimmed)) {
-      const openB = (rawLine.match(/\{/g) || []).length;
-      const closeB = (rawLine.match(/\}/g) || []).length;
-      out.push(rawLine);
-      if (openB > closeB) {
-        inFn = true;
-        fnDepth = openB - closeB;
-        out.push(makeSnapStmt(lineNo, trimmed, activeVarList(fnDepth)));
-      }
-      if (trimmed) prevTrim = trimmed;
-      continue;
-    }
-
-    if (inFn) {
-      const openB = (rawLine.match(/\{/g) || []).length;
-      const closeB = (rawLine.match(/\}/g) || []).length;
-      const nextDepth = fnDepth + openB - closeB;
-      const bracelessParent = ctrlRe.test(prevTrim) && !prevTrim.endsWith('{') && !prevTrim.endsWith(';');
-      const skip =
-        !trimmed ||
-        trimmed.startsWith('//') ||
-        trimmed.startsWith('/*') ||
-        trimmed.startsWith('*') ||
-        bracelessParent;
-
-      if (nextDepth < fnDepth) {
-        vars = vars.filter((v) => v.depth <= nextDepth);
-      }
-
-      const forM = forDeclRe.exec(trimmed);
-      if (forM && nextDepth >= 1 && !vars.some((v) => v.name === forM[1])) {
-        vars.push({ name: forM[1], depth: nextDepth });
-      }
-      const declM = declRe.exec(trimmed);
-      if (declM && nextDepth >= 1 && !vars.some((v) => v.name === declM[1]) && declM[1] !== fnName) {
-        vars.push({ name: declM[1], depth: nextDepth });
-      }
-
-      if (!skip && fnDepth >= 1 && nextDepth >= 1) {
-        if (trimmed.startsWith('return ') || trimmed === 'return;' || trimmed === 'return') {
-          out.push(makeSnapStmt(lineNo, trimmed, activeVarList(fnDepth)));
-          out.push(rawLine);
-        } else if (trimmed.endsWith(';') && !ctrlRe.test(trimmed)) {
-          out.push(rawLine);
-          out.push(makeSnapStmt(lineNo, trimmed, activeVarList(nextDepth)));
-        } else if (trimmed.endsWith('{') && /^(for|while)\s*\(/.test(trimmed)) {
-          out.push(rawLine);
-          out.push(makeSnapStmt(lineNo, trimmed, activeVarList(nextDepth)));
-        } else {
-          out.push(rawLine);
-        }
-      } else {
-        out.push(rawLine);
-      }
-
-      fnDepth = nextDepth;
-      if (fnDepth <= 0) inFn = false;
-    } else {
-      out.push(rawLine);
-    }
-    if (trimmed) prevTrim = trimmed;
-  }
-
-  return out.join('\n');
-}
-
 function executeTrace({
   code,
   language,
@@ -471,6 +377,14 @@ function executeTrace({
   const argKeys = Array.isArray(paramNames) && paramNames.length > 0 ? paramNames : Object.keys(funcArgs || {});
   const args = resolveArgList(funcArgs, argKeys);
   const instrumented = instrumentJsForTrace(jsSource, fnName, argKeys);
+  const converters = {
+    ListNode,
+    TreeNode,
+    GraphNode,
+    listnodeToArray,
+    treenodeToArray,
+    graphToAdj,
+  };
 
   const compileRunner = (srcText) =>
     new Function(
@@ -498,11 +412,9 @@ function executeTrace({
     );
 
   let runnerFactory;
-  let usedFallback = false;
   try {
     runnerFactory = compileRunner(instrumented);
   } catch {
-    usedFallback = true;
     try {
       runnerFactory = compileRunner(jsSource);
     } catch (syntaxErr) {
@@ -515,26 +427,29 @@ function executeTrace({
     }
   }
 
+  let prevNorm = normalizeOutput(funcArgs || {});
   const steps = [
     {
-      step_number: 1,
+      step_number: 0,
       line_number: 1,
       code_line: `${fnName}(${argKeys.join(', ')})`,
-      variables: deepClone(funcArgs || {}),
-      step_explanation: `Call \`${fnName}\` with initial arguments.`,
+      variables: serializeTraceVars(funcArgs || {}, normalizeOutput, converters),
+      step_explanation: `Call \`${fnName}\` with ${Object.entries(prevNorm).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join(', ') || 'initial arguments'}`,
       event: 'call',
     },
   ];
   const cpSnap = (lineNo, codeText, varsObj) => {
     if (steps.length >= 350) return;
+    const curNorm = normalizeOutput(varsObj || {});
     steps.push({
-      step_number: steps.length + 1,
+      step_number: steps.length,
       line_number: lineNo,
       code_line: codeText,
-      variables: normalizeOutput(varsObj || {}),
-      step_explanation: `Executed line ${lineNo}: \`${codeText}\``,
+      variables: serializeTraceVars(varsObj || {}, normalizeOutput, converters),
+      step_explanation: formatTraceStepDiff(prevNorm, curNorm, codeText),
       event: 'line',
     });
+    prevNorm = curNorm;
   };
 
   const logs = [];
@@ -569,17 +484,24 @@ function executeTrace({
     finalOutput = normalizeOutput(rawOut);
     const lastVars = steps[steps.length - 1]?.variables || {};
     steps.push({
-      step_number: steps.length + 1,
+      step_number: steps.length,
       line_number: steps[steps.length - 1]?.line_number || 1,
       code_line: `return ${JSON.stringify(finalOutput)}`,
-      variables: { ...lastVars, __return__: finalOutput },
-      step_explanation: usedFallback
-        ? `Finished \`${fnName}\` -> returned ${JSON.stringify(finalOutput)}`
-        : `\`${fnName}\` returned ${JSON.stringify(finalOutput)}`,
+      variables: { ...lastVars, __return__: serializeTraceValue(finalOutput, normalizeOutput, converters) },
+      step_explanation: `Returned ${JSON.stringify(finalOutput)}`,
       event: 'return',
     });
   } catch (execErr) {
     errStr = `${execErr?.name || 'Error'}: ${execErr?.message || String(execErr)}`;
+    const lastVars = steps[steps.length - 1]?.variables || {};
+    steps.push({
+      step_number: steps.length,
+      line_number: steps[steps.length - 1]?.line_number || 1,
+      code_line: errStr.slice(0, 120),
+      variables: lastVars,
+      step_explanation: `Error: ${errStr}`,
+      event: 'exception',
+    });
   }
 
   let stdout = logs.join('\n');

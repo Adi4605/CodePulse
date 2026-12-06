@@ -18,6 +18,13 @@ import {
   inferProblemSchema,
 } from '../src/utils/languages.js';
 import { transform } from 'sucrase';
+import {
+  extractDeclaredJsVars,
+  formatTraceStepDiff,
+  instrumentJsForTrace,
+  serializeTraceVars,
+  splitSingleLineIfReturn,
+} from '../src/utils/jsTraceUtils.js';
 
 test('formatSqlReadable formats dense single-line SQL into clean indented lines', () => {
   const input =
@@ -124,4 +131,63 @@ test('sucrase strips TypeScript types cleanly for browser worker execution', () 
   const compiled = transform(tsCode, { transforms: ['typescript'] }).code;
   assert.ok(compiled.includes('function twoSum(nums, target)'));
   assert.ok(!compiled.includes(': number[]'));
+});
+
+test('jsTraceUtils handles multi-var declarations, destructuring, typed serialization, diffs, and TS tracing', () => {
+  assert.deepEqual(extractDeclaredJsVars('let l = 0, r = nums.length - 1;'), ['l', 'r']);
+  assert.deepEqual(extractDeclaredJsVars('const [a, b] = [1, 2];'), ['a', 'b']);
+  assert.deepEqual(extractDeclaredJsVars('for (const x of nums) {'), ['x']);
+  assert.deepEqual(splitSingleLineIfReturn('if (l >= r) return true;'), {
+    cond: 'l >= r',
+    returnStmt: 'return true;',
+  });
+
+  const norm = serializeTraceVars({
+    l: 0,
+    nums: [2, 7, 11],
+    seen: new Map([[2, 0]]),
+    visited: new Set([1, 2]),
+  });
+  assert.deepEqual(norm.l, { type: 'primitive', value: 0 });
+  assert.equal(norm.nums.type, 'array');
+  assert.equal(norm.seen.type, 'hashmap');
+  assert.equal(norm.seen.entries[0].key.value, 2);
+  assert.equal(norm.visited.type, 'set');
+
+  const diffMsg = formatTraceStepDiff(
+    { l: { type: 'primitive', value: 0 }, seen: { type: 'hashmap', entries: [] } },
+    {
+      l: { type: 'primitive', value: 1 },
+      seen: { type: 'hashmap', entries: [{ key: { type: 'primitive', value: 2 }, value: { type: 'primitive', value: 0 } }] },
+    },
+    'l++;'
+  );
+  assert.ok(diffMsg.includes('l: 0 → 1'), diffMsg);
+  assert.ok(diffMsg.includes('seen: {} → {2: 0}'), diffMsg);
+
+  const tsTwoSum = [
+    'function twoSum(nums: number[], target: number): number[] {',
+    '  const seen = new Map<number, number>();',
+    '  for (let i = 0; i < nums.length; i++) {',
+    '    const comp = target - nums[i];',
+    '    if (seen.has(comp)) return [seen.get(comp)!, i];',
+    '    seen.set(nums[i], i);',
+    '  }',
+    '  return [];',
+    '}',
+  ].join('\n');
+  const transpiled = transform(tsTwoSum, { transforms: ['typescript'] }).code;
+  const instrumented = instrumentJsForTrace(transpiled, 'twoSum', ['nums', 'target']);
+  const events = [];
+  const runner = new Function(
+    '__cpSnap',
+    `return (function() { ${instrumented}\n return twoSum; })();`
+  );
+  const fn = runner((line, code, vars) => events.push({ line, code, vars }));
+  const out = fn([2, 7, 11, 15], 9);
+  assert.deepEqual(out, [0, 1]);
+  assert.ok(events.length >= 4);
+  assert.equal(events[0].line, 1);
+  assert.ok(events.some((e) => e.vars?.seen instanceof Map && e.vars.seen.get(2) === 0));
+  assert.equal(events.at(-1).line, 5);
 });
