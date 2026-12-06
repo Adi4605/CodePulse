@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import {
-  getDays, updateStatus, traceRun, runCode,
+  getDays, updateStatus, traceRun, runCode, runRemoteCode,
   getSqlCurriculum, getSqlSchema, runSqlQuery, updateSqlStatus,
   recordReview, scheduleRevision, getDueReviews, getRetentionStats, getPatternAnchor, getQuizSprint,
   saveUserSolution, getUserSolution, saveUserNote, getUserNote,
@@ -10,6 +10,8 @@ import {
 import { generateSqlLevel3Blank } from '../utils/fadedCodeGenerator';
 import { extractApiError } from '../utils/errorMessage';
 import { executePythonBatchWithFallback, runPyodideTrace } from '../utils/pyodideRunner';
+import { runJsTsBatch } from '../utils/jsRunner';
+import { getDraftStorageKey, normalizeLanguage } from '../utils/languages';
 
 const GUEST_PY_PROGRESS_KEY = 'cp_guest_py_progress_v1';
 const GUEST_SQL_PROGRESS_KEY = 'cp_guest_sql_progress_v1';
@@ -170,6 +172,14 @@ const useAppStore = create((set, get) => ({
     if (!wsState || typeof wsState !== 'object') return;
     const preferLocal = hasDirtySync();
     const updates = {};
+    if (wsState.editor_prefs && typeof wsState.editor_prefs === 'object') {
+      const mergedPrefs = { ...get().editorPrefs, ...wsState.editor_prefs };
+      safeWriteJson('cp_editor_prefs_v1', mergedPrefs);
+      updates.editorPrefs = mergedPrefs;
+      if (mergedPrefs.codeLanguage) {
+        updates.codeLanguage = normalizeLanguage(mergedPrefs.codeLanguage);
+      }
+    }
     if (wsState.drafts && typeof wsState.drafts === 'object') {
       const mergedDrafts = preferLocal
         ? { ...wsState.drafts, ...get().draftCodeById }
@@ -177,8 +187,10 @@ const useAppStore = create((set, get) => ({
       safeWriteJson('cp_drafts_v1', mergedDrafts);
       updates.draftCodeById = mergedDrafts;
       const selPy = get().selectedProblem;
-      if (selPy?.id && mergedDrafts[selPy.id] !== undefined) {
-        updates.sandboxCode = mergedDrafts[selPy.id];
+      const activeLang = updates.codeLanguage || get().codeLanguage || 'python';
+      const pyKey = selPy?.id ? getDraftStorageKey(selPy.id, activeLang) : '';
+      if (pyKey && mergedDrafts[pyKey] !== undefined) {
+        updates.sandboxCode = mergedDrafts[pyKey];
       }
       const selSql = get().selectedSqlQuestion;
       if (selSql?.id && mergedDrafts[selSql.id] !== undefined) {
@@ -191,11 +203,6 @@ const useAppStore = create((set, get) => ({
         : { ...get().customCasesById, ...wsState.custom_cases };
       safeWriteJson('cp_custom_cases_v1', mergedCases);
       updates.customCasesById = mergedCases;
-    }
-    if (wsState.editor_prefs && typeof wsState.editor_prefs === 'object') {
-      const mergedPrefs = { ...get().editorPrefs, ...wsState.editor_prefs };
-      safeWriteJson('cp_editor_prefs_v1', mergedPrefs);
-      updates.editorPrefs = mergedPrefs;
     }
     if (wsState.last_problem_id) {
       safeWriteJson('cp_last_problem_id', wsState.last_problem_id);
@@ -351,7 +358,29 @@ const useAppStore = create((set, get) => ({
     fontSize: 13,
     wordWrapPython: true,
     quietStudy: false,
+    codeLanguage: 'python',
   }),
+  codeLanguage: normalizeLanguage(safeReadJson('cp_editor_prefs_v1', {})?.codeLanguage || 'python'),
+  setCodeLanguage: (lang) => {
+    const nextLang = normalizeLanguage(lang);
+    _traceReqSeq += 1;
+    _runReqSeq += 1;
+    const nextPrefs = { ...get().editorPrefs, codeLanguage: nextLang };
+    safeWriteJson('cp_editor_prefs_v1', nextPrefs);
+    const pid = get().selectedProblem?.id;
+    const draftKey = pid ? getDraftStorageKey(pid, nextLang) : '';
+    const existingDraft = draftKey ? get().draftCodeById[draftKey] : undefined;
+    set({
+      codeLanguage: nextLang,
+      editorPrefs: nextPrefs,
+      sandboxCode: existingDraft ?? '',
+      sandboxResults: null,
+      traceResult: null,
+      isRunning: false,
+      isTracing: false,
+    });
+    scheduleServerWorkspaceSync(get);
+  },
   updateEditorPrefs: (patch) => {
     const next = { ...get().editorPrefs, ...patch };
     safeWriteJson('cp_editor_prefs_v1', next);
@@ -388,17 +417,20 @@ const useAppStore = create((set, get) => ({
     safeWriteJson('cp_drafts_v1', next);
     scheduleServerWorkspaceSync(get);
   },
-  resetDraftCode: (id, fallbackCode = '') => {
+  resetDraftCode: (id, fallbackCode = '', language = null) => {
     if (!id) return;
+    const activeLang = normalizeLanguage(language || get().codeLanguage);
+    const isSql = get().selectedSqlQuestion?.id === id;
+    const draftKey = isSql ? id : getDraftStorageKey(id, activeLang);
     const nextDrafts = { ...get().draftCodeById };
-    delete nextDrafts[id];
+    delete nextDrafts[draftKey];
     safeWriteJson('cp_drafts_v1', nextDrafts);
     const updates = { draftCodeById: nextDrafts };
     if (get().selectedProblem?.id === id) {
       updates.sandboxCode = fallbackCode;
       updates.sandboxResults = null;
     }
-    if (get().selectedSqlQuestion?.id === id) {
+    if (isSql) {
       updates.sqlQueryCode = fallbackCode;
       updates.sqlResults = null;
     }
@@ -462,7 +494,9 @@ const useAppStore = create((set, get) => ({
   selectProblem: (problem) => {
     _traceReqSeq += 1;
     _runReqSeq += 1;
-    const draft = problem?.id ? get().draftCodeById[problem.id] : undefined;
+    const lang = normalizeLanguage(get().codeLanguage);
+    const draftKey = problem?.id ? getDraftStorageKey(problem.id, lang) : '';
+    const draft = draftKey ? get().draftCodeById[draftKey] : undefined;
     if (problem?.id) {
       safeWriteJson('cp_last_problem_id', problem.id);
     }
@@ -494,8 +528,9 @@ const useAppStore = create((set, get) => ({
   setIsPlaying: (playing) => set({ isPlaying: playing }),
   setSandboxCode: (code) => {
     const pid = get().selectedProblem?.id;
+    const lang = normalizeLanguage(get().codeLanguage);
     set({ sandboxCode: code });
-    if (pid) get().saveDraftCode(pid, code);
+    if (pid) get().saveDraftCode(getDraftStorageKey(pid, lang), code);
   },
 
   runTrace: async (problemId, testCaseIndex, customInput, customCode) => {
@@ -584,17 +619,49 @@ const useAppStore = create((set, get) => ({
     }
   },
 
-  runSandbox: async (code, functionName, testCases, problemId = null) => {
+  runSandbox: async (code, functionName, testCases, problemId = null, language = null, judge0Config = null) => {
     const reqId = ++_runReqSeq;
+    const lang = normalizeLanguage(language || get().codeLanguage);
     set({ isRunning: true, sandboxResults: null });
     try {
-      const runData = await executePythonBatchWithFallback(code, functionName, testCases, problemId, runCode);
-      if (reqId !== _runReqSeq || (problemId && get().selectedProblem?.id !== problemId)) return runData;
+      let runData;
+      if (lang === 'python') {
+        runData = await executePythonBatchWithFallback(code, functionName, testCases, problemId, runCode);
+      } else if (lang === 'javascript' || lang === 'typescript') {
+        runData = await runJsTsBatch(code, lang, functionName, testCases);
+      } else {
+        const res = await runRemoteCode(
+          {
+            code,
+            language: lang,
+            function_name: functionName,
+            test_cases: testCases,
+            problem_id: problemId,
+            judge0_provider: judge0Config?.provider || 'rapidapi',
+            judge0_base_url: judge0Config?.baseUrl || undefined,
+          },
+          judge0Config?.apiKey || ''
+        );
+        runData = res.data;
+      }
+      if (
+        reqId !== _runReqSeq ||
+        (problemId && get().selectedProblem?.id !== problemId) ||
+        get().codeLanguage !== lang
+      ) {
+        return runData;
+      }
       set({ sandboxResults: runData, isRunning: false });
       return runData;
     } catch (e) {
       const errData = { error: extractApiError(e, 'Run failed') };
-      if (reqId !== _runReqSeq || (problemId && get().selectedProblem?.id !== problemId)) return errData;
+      if (
+        reqId !== _runReqSeq ||
+        (problemId && get().selectedProblem?.id !== problemId) ||
+        get().codeLanguage !== lang
+      ) {
+        return errData;
+      }
       set({ sandboxResults: errData, isRunning: false });
       return errData;
     }
@@ -803,11 +870,12 @@ const useAppStore = create((set, get) => ({
   // --------------------------------------------------------------------------
   userSavedSolutions: {},
 
-  fetchUserSolution: async (problemId) => {
+  fetchUserSolution: async (problemId, language = null) => {
     if (!problemId) return null;
     if (!get().user) {
-      const localRec = safeReadJson(GUEST_SOLUTIONS_KEY, {})[problemId] || null;
-      if (localRec?.code) {
+      const allLocal = safeReadJson(GUEST_SOLUTIONS_KEY, {});
+      const localRec = allLocal[problemId] || null;
+      if (localRec?.code || localRec?.languages) {
         set((state) => ({
           userSavedSolutions: { ...state.userSavedSolutions, [problemId]: localRec },
         }));
@@ -816,8 +884,8 @@ const useAppStore = create((set, get) => ({
       return null;
     }
     try {
-      const res = await getUserSolution(problemId);
-      if (res.data?.code) {
+      const res = await getUserSolution(problemId, language);
+      if (res.data?.code || (res.data?.languages && Object.keys(res.data.languages).length > 0)) {
         set((state) => ({
           userSavedSolutions: { ...state.userSavedSolutions, [problemId]: res.data },
         }));
@@ -832,17 +900,25 @@ const useAppStore = create((set, get) => ({
 
   savePassingSolution: async (problemId, code, type = 'python') => {
     if (!problemId || !code) return null;
+    const langKey = String(type || 'python');
     if (!get().user) {
-      const rec = { problem_id: problemId, code, type, saved_at: new Date().toISOString() };
-      const next = { ...safeReadJson(GUEST_SOLUTIONS_KEY, {}), [problemId]: rec };
-      safeWriteJson(GUEST_SOLUTIONS_KEY, next);
+      const nowIso = new Date().toISOString();
+      const allLocal = safeReadJson(GUEST_SOLUTIONS_KEY, {});
+      const existing = allLocal[problemId] || {};
+      const langsMap = { ...(existing.languages || {}) };
+      if (existing.code && existing.type && !langsMap[existing.type]) {
+        langsMap[existing.type] = { code: existing.code, type: existing.type, saved_at: existing.saved_at || nowIso };
+      }
+      langsMap[langKey] = { problem_id: problemId, code, type: langKey, saved_at: nowIso };
+      const rec = { problem_id: problemId, code, type: langKey, saved_at: nowIso, languages: langsMap };
+      safeWriteJson(GUEST_SOLUTIONS_KEY, { ...allLocal, [problemId]: rec });
       set((state) => ({
         userSavedSolutions: { ...state.userSavedSolutions, [problemId]: rec },
       }));
       return rec;
     }
     try {
-      const res = await saveUserSolution({ problem_id: problemId, code, type });
+      const res = await saveUserSolution({ problem_id: problemId, code, type: langKey });
       set((state) => ({
         userSavedSolutions: { ...state.userSavedSolutions, [problemId]: res.data },
       }));

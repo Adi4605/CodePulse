@@ -6,8 +6,77 @@
  * Level 3: Blank Canvas (Active Retrieval signature)
  */
 
-export function generateLevel3Blank(problem) {
+import { generateLanguageStarter } from './languages.js';
+
+export function getPatternScaffoldSteps(problem) {
+  const pattern = problem?.pattern || 'Optimal';
+
+  if (pattern.includes('Hash')) {
+    return [
+      'Step 1: Initialize hash map to remember previously seen values/indices',
+      'Step 2: Loop through elements with index',
+      'Step 3: Check if complement (target - current) exists before adding current',
+      'Step 4: Return indices or frequency results',
+    ];
+  }
+  if (pattern.includes('Two Pointer')) {
+    return [
+      'Step 1: Initialize left and right boundary pointers',
+      'Step 2: Loop while left < right: compute current evaluation',
+      'Step 3: If target met: record answer and skip duplicates',
+      'Step 4: Advance left or shrink right boundary',
+      'Step 5: Return result',
+    ];
+  }
+  if (pattern.includes('Sliding Window')) {
+    return [
+      'Step 1: Initialize window state and left pointer',
+      'Step 2: Expand window with right pointer across input',
+      'Step 3: While window violates condition: shrink left pointer',
+      'Step 4: Update max/min window metric at valid state',
+      'Step 5: Return max length / window result',
+    ];
+  }
+  if (pattern.includes('Stack')) {
+    return [
+      'Step 1: Initialize stack to store indices of unresolved elements',
+      'Step 2: Loop through incoming elements',
+      'Step 3: While stack and incoming > top: pop and resolve answer',
+      'Step 4: Push current index onto stack',
+      'Step 5: Return completed result array',
+    ];
+  }
+  if (pattern.includes('Binary Search')) {
+    return [
+      'Step 1: Define search boundaries [left, right] (index or answer space)',
+      'Step 2: Loop while left <= right: compute mid',
+      'Step 3: Check condition/predicate at mid',
+      'Step 4: Halve search space (right = mid - 1 or left = mid + 1)',
+      'Step 5: Return optimal boundary',
+    ];
+  }
+  if (pattern.includes('Dynamic Programming')) {
+    return [
+      'Step 1: Define base cases (e.g. prev2, prev1 or dp array)',
+      'Step 2: Iterate through elements to build optimal subproblem states',
+      'Step 3: State transition: curr = max(prev1, prev2 + val)',
+      'Step 4: Shift state: prev2, prev1 = prev1, curr',
+      'Step 5: Return optimal state at end',
+    ];
+  }
+  return [
+    `Step 1: Initialize core state variables (${pattern} invariants)`,
+    'Step 2: Iterate through inputs / converge pointers',
+    'Step 3: Check invariant conditions and update state',
+    'Step 4: Return calculated result',
+  ];
+}
+
+export function generateLevel3Blank(problem, language = 'python') {
   if (!problem) return '';
+  if (language && language !== 'python') {
+    return generateLanguageStarter(problem, language);
+  }
   if (!problem.solution_code) {
     if (!problem.function_name) return '';
     const sampleParams = Object.keys(problem.test_cases?.[0]?.input || {}).join(', ');
@@ -25,71 +94,18 @@ export function generateLevel3Blank(problem) {
   return `def ${problem.function_name}():\n    pass\n`;
 }
 
-export function generateLevel2Scaffold(problem) {
+export function generateLevel2Scaffold(problem, language = 'python') {
+  if (!problem) return '';
+  if (language && language !== 'python') {
+    return generateLanguageStarter(problem, language, getPatternScaffoldSteps(problem));
+  }
   if (!problem?.solution_code) return '';
   const lines = problem.solution_code.split('\n');
   const targetDef = lines.find(l => l.trim().startsWith(`def ${problem.function_name}(`)) ||
                     lines.find(l => l.trim().startsWith('def ')) ||
                     `def ${problem.function_name}():`;
 
-  const pattern = problem.pattern || 'Optimal';
-
-  let steps = [
-    `    # Step 1: Initialize core state variables (${pattern} invariants)`,
-    `    # Step 2: Iterate through inputs / converge pointers`,
-    `    # Step 3: Check invariant conditions and update state`,
-    `    # Step 4: Return calculated result`
-  ];
-
-  if (pattern.includes('Hash')) {
-    steps = [
-      `    # Step 1: Initialize hash map to remember previously seen values/indices`,
-      `    # Step 2: Loop through elements with index`,
-      `    # Step 3: Check if complement (target - current) exists before adding current`,
-      `    # Step 4: Return indices or frequency results`
-    ];
-  } else if (pattern.includes('Two Pointer')) {
-    steps = [
-      `    # Step 1: Initialize left and right boundary pointers`,
-      `    # Step 2: while left < right: compute current evaluation`,
-      `    # Step 3: If target met: record answer and skip duplicates`,
-      `    # Step 4: If too small: left += 1; if too big: right -= 1`,
-      `    # Step 5: Return result`
-    ];
-  } else if (pattern.includes('Sliding Window')) {
-    steps = [
-      `    # Step 1: Initialize window state and left pointer`,
-      `    # Step 2: For right in range(len(input)): expand window with right element`,
-      `    # Step 3: While window violates condition: shrink left pointer`,
-      `    # Step 4: Update max/min window metric at valid state`,
-      `    # Step 5: Return max length / window result`
-    ];
-  } else if (pattern.includes('Stack')) {
-    steps = [
-      `    # Step 1: Initialize stack to store indices of unresolved elements`,
-      `    # Step 2: Loop through incoming elements`,
-      `    # Step 3: While stack and incoming > stack[-1]: pop and resolve answer`,
-      `    # Step 4: Push current index onto stack`,
-      `    # Step 5: Return completed result array`
-    ];
-  } else if (pattern.includes('Binary Search')) {
-    steps = [
-      `    # Step 1: Define search boundaries [left, right] (index or answer space)`,
-      `    # Step 2: while left <= right: mid = (left + right) // 2`,
-      `    # Step 3: Check condition/predicate at mid`,
-      `    # Step 4: Halve search space (right = mid - 1 or left = mid + 1)`,
-      `    # Step 5: Return optimal boundary`
-    ];
-  } else if (pattern.includes('Dynamic Programming')) {
-    steps = [
-      `    # Step 1: Define base cases (e.g. prev2, prev1 or dp array)`,
-      `    # Step 2: Iterate through elements to build optimal subproblem states`,
-      `    # Step 3: State transition: curr = max(prev1, prev2 + val)`,
-      `    # Step 4: Shift state: prev2, prev1 = prev1, curr`,
-      `    # Step 5: Return optimal state at end`
-    ];
-  }
-
+  const steps = getPatternScaffoldSteps(problem).map((s) => `    # ${s}`);
   return `${targetDef}\n${steps.join('\n')}\n    pass\n`;
 }
 

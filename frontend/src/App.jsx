@@ -186,7 +186,7 @@ export default function App() {
                   : 'text-[#8b949e] hover:text-[#c9d1d9]'
               }`}
             >
-              <span>🐍 Python DSA</span>
+              <span>💻 DSA Arena</span>
               <span className="text-[10px] px-1.5 py-0.2 rounded font-normal bg-black/30 text-white/90">{totalPythonCount}</span>
             </button>
 

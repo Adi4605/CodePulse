@@ -18,6 +18,7 @@ export default function PythonTestCasesPane({
   onRunSingleCase,
   isRunning,
   sandboxResults,
+  languageLabel = 'Python 3.12',
   onAddCustomCase,
   onRemoveCustomCase,
   onDebugCase,
@@ -231,7 +232,7 @@ export default function PythonTestCasesPane({
             {isRunning && (
               <div className="p-8 text-center text-indigo-400 text-xs flex flex-col items-center gap-2">
                 <Loader2 size={24} className="animate-spin" />
-                <span>Executing code in Python sandbox...</span>
+                <span>Executing code in {languageLabel} runtime...</span>
               </div>
             )}
 
@@ -263,7 +264,7 @@ export default function PythonTestCasesPane({
                     {totalCount === 0
                       ? 'Add Custom Case'
                       : passedCount === totalCount
-                        ? 'Ready to Dry-Run'
+                        ? (onDebugCase ? 'Ready to Dry-Run' : 'Solved!')
                         : 'Check Failures'}
                   </span>
                 </div>

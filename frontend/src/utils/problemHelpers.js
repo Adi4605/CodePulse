@@ -1,4 +1,9 @@
-export function extractProblemSignature(problem) {
+import { generateLanguageSignature } from './languages.js';
+
+export function extractProblemSignature(problem, language = 'python') {
+  if (language && language !== 'python') {
+    return generateLanguageSignature(problem, language);
+  }
   if (!problem) return 'def solution():';
   const lines = (problem.solution_code || '').split('\n');
   const targetDef =

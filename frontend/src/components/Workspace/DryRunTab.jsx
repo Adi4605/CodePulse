@@ -44,6 +44,8 @@ const traceHighlightPlugin = ViewPlugin.fromClass(
 export default function DryRunTab({ onScroll }) {
   const selectedProblem = useAppStore((s) => s.selectedProblem);
   const sandboxCode = useAppStore((s) => s.sandboxCode);
+  const codeLanguage = useAppStore((s) => s.codeLanguage);
+  const setCodeLanguage = useAppStore((s) => s.setCodeLanguage);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const traceResult = useAppStore((s) => s.traceResult);
   const activeTraceCaseIdx = useAppStore((s) => s.activeTraceCaseIdx);
@@ -160,6 +162,39 @@ export default function DryRunTab({ onScroll }) {
     const useIndex = !useCustom && customInputParsed === null ? selectedTestCase : null;
     await runTrace(selectedProblem.id, useIndex, customInputParsed, userCode);
   };
+
+  if (codeLanguage !== 'python') {
+    return (
+      <div onScroll={onScroll} className="h-full overflow-y-auto p-6 bg-[#0d1117] font-sans">
+        <div className="max-w-xl mx-auto bg-[#161b22] border border-[#30363d] rounded-xl p-5 space-y-3">
+          <div className="flex items-center gap-2 text-white font-bold text-sm">
+            <Code size={16} className="text-[#ffa116]" />
+            <span>Step-by-Step Dry-Run Runs Python 3.12</span>
+          </div>
+          <p className="text-xs text-[#8b949e] leading-relaxed">
+            Line-by-line variable inspection uses Pyodide&apos;s live Python execution tracer.
+            You are currently editing in <strong className="text-[#e6edf3]">{codeLanguage}</strong> (your draft stays auto-saved).
+          </p>
+          <div className="flex items-center gap-2 flex-wrap pt-1">
+            <button
+              type="button"
+              onClick={() => setCodeLanguage('python')}
+              className="gh-btn-primary px-3.5 py-1.5 rounded-lg text-xs font-bold"
+            >
+              Switch to Python 3.12 Draft
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('sandbox')}
+              className="gh-btn-secondary px-3.5 py-1.5 rounded-lg text-xs font-semibold text-[#e6edf3]"
+            >
+              Back to Code & Solve
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div onScroll={onScroll} className="h-full overflow-y-auto p-5 space-y-4 bg-[#0d1117] font-sans">

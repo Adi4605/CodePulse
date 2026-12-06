@@ -3,12 +3,21 @@ import test from 'node:test';
 
 import {
   formatSqlReadable,
+  generateLevel2Scaffold,
+  generateLevel3Blank,
   generateSqlLevel1Faded,
   generateSqlLevel3Blank,
   peekNextCodeLine,
   peekNextSqlClause,
 } from '../src/utils/fadedCodeGenerator.js';
 import { extractProblemSignature } from '../src/utils/problemHelpers.js';
+import {
+  getDraftStorageKey,
+  generateLanguageSignature,
+  generateLanguageStarter,
+  inferProblemSchema,
+} from '../src/utils/languages.js';
+import { transform } from 'sucrase';
 
 test('formatSqlReadable formats dense single-line SQL into clean indented lines', () => {
   const input =
@@ -57,4 +66,61 @@ test('extractProblemSignature extracts exact def signature or synthesizes from t
     extractProblemSignature({ function_name: 'solve', solution_code: '', test_cases: [{ input: { n: 5, queries: [] } }] }),
     'def solve(n, queries):'
   );
+});
+
+test('multi-language draft keys preserve Python keys and namespace other languages', () => {
+  assert.equal(getDraftStorageKey('p001', 'python'), 'p001');
+  assert.equal(getDraftStorageKey('p001', 'javascript'), 'p001::javascript');
+  assert.equal(getDraftStorageKey('p001', 'typescript'), 'p001::typescript');
+  assert.equal(getDraftStorageKey('p001', 'java'), 'p001::java');
+  assert.equal(getDraftStorageKey('p001', 'cpp'), 'p001::cpp');
+});
+
+test('multi-language schema inference, signatures, starters & scaffolds handle primitives, lists & nullables', () => {
+  const minStackProblem = {
+    id: 'p023',
+    function_name: 'minStackDemo',
+    pattern: 'Stack',
+    solution_code: 'def minStackDemo(operations, values):\n    return []\n',
+    test_cases: [
+      {
+        input: { operations: ['push', 'getMin'], values: [-2, 0] },
+        expected: [null, -2],
+      },
+    ],
+  };
+
+  const schema = inferProblemSchema(minStackProblem);
+  assert.equal(schema.returnType, 'list<nullable_int>');
+  assert.equal(
+    generateLanguageSignature(minStackProblem, 'typescript'),
+    'function minStackDemo(operations: string[], values: number[]): (number | null)[]'
+  );
+  assert.equal(
+    generateLanguageSignature(minStackProblem, 'java'),
+    'public List<Integer> minStackDemo(String[] operations, int[] values)'
+  );
+  assert.equal(
+    generateLanguageSignature(minStackProblem, 'cpp'),
+    'vector<optional<int>> minStackDemo(vector<string>& operations, vector<int>& values)'
+  );
+
+  const javaScaffold = generateLevel2Scaffold(minStackProblem, 'java');
+  assert.ok(javaScaffold.includes('class Solution'), 'wraps Java signature in Solution class');
+  assert.ok(javaScaffold.includes('// Step 1:'), 'uses Java line comments in scaffold');
+  assert.ok(!javaScaffold.includes('# Step 1:'), 'does not emit Python comments in Java');
+
+  const jsBlank = generateLevel3Blank(minStackProblem, 'javascript');
+  assert.ok(jsBlank.includes('function minStackDemo(operations, values)'));
+
+  const cppStarter = generateLanguageStarter(minStackProblem, 'cpp');
+  assert.ok(cppStarter.includes('#include <optional>'));
+  assert.ok(cppStarter.includes('return {};'));
+});
+
+test('sucrase strips TypeScript types cleanly for browser worker execution', () => {
+  const tsCode = 'function twoSum(nums: number[], target: number): number[] { const m = new Map<number, number>(); return [0, 1]; }';
+  const compiled = transform(tsCode, { transforms: ['typescript'] }).code;
+  assert.ok(compiled.includes('function twoSum(nums, target)'));
+  assert.ok(!compiled.includes(': number[]'));
 });

@@ -4,16 +4,21 @@ import { TOPIC_NAMES } from '../../utils/topics';
 import { extractProblemSignature } from '../../utils/problemHelpers';
 import QuestionNotesBox from '../Common/QuestionNotesBox';
 
+import useAppStore from '../../stores/appStore';
+import { getLanguageMeta } from '../../utils/languages';
+
 export default function PythonQuestionPane({
   selectedProblem,
   width,
   isDragging,
   onMinimize,
 }) {
+  const codeLanguage = useAppStore((s) => s.codeLanguage);
+  const langMeta = getLanguageMeta(codeLanguage);
   const pMeta = getPlatformMeta(selectedProblem.platform);
   const refLabel = getProblemRefLabel(selectedProblem);
   const targetUrl = selectedProblem.external_url || pMeta.homeUrl;
-  const signature = extractProblemSignature(selectedProblem);
+  const signature = extractProblemSignature(selectedProblem, codeLanguage);
   const topicLabel = selectedProblem.topic || TOPIC_NAMES[selectedProblem.day_id] || 'Algorithm Practice';
   const storedCases = selectedProblem.test_cases || [];
   const hasInlineExamples = /example\s*1?\s*:|\binput\s*:/i.test(selectedProblem.description_preview || '');
@@ -120,7 +125,7 @@ export default function PythonQuestionPane({
         {/* Signature */}
         <div className="space-y-1">
           <span className="text-[10px] font-semibold uppercase tracking-wider text-[#8b949e]">
-            Signature
+            {langMeta.shortLabel} Signature
           </span>
           <pre className="p-2 bg-[#161b22] border border-[#30363d] rounded-md font-mono text-[11px] text-[#58a6ff] whitespace-pre-wrap break-words">
             {signature}

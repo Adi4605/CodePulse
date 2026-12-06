@@ -645,6 +645,74 @@ class BackendCoreTests(unittest.TestCase):
         spec.loader.exec_module(mod)
         self.assertTrue(hasattr(mod, "app"))
 
+    def test_multilang_solution_vault_and_judge0_safety(self):
+        import tempfile
+        import judge0_client as j0
+        from models import RemoteRunCodeRequest, SaveSolutionRequest
+        from seed_data.all_days import ALL_DAYS
+
+        # 1. Multi-language SaveSolutionRequest validation
+        for valid_lang in ("python", "sql", "javascript", "typescript", "java", "cpp"):
+            req = SaveSolutionRequest(problem_id="p001", code="// ok", type=valid_lang)
+            self.assertEqual(req.type, valid_lang)
+        with self.assertRaises(ValidationError):
+            SaveSolutionRequest(problem_id="p001", code="x", type="ruby")
+
+        # 2. RemoteRunCodeRequest blocks injection in function_name and unsupported languages
+        with self.assertRaises(ValidationError):
+            RemoteRunCodeRequest(
+                code="class Solution {}",
+                language="java",
+                function_name="twoSum(); System.exit(0); //",
+                test_cases=[],
+            )
+        with self.assertRaises(ValidationError):
+            RemoteRunCodeRequest(code="def f(): pass", language="python", function_name="f", test_cases=[])
+
+        # 3. Custom Judge0 SSRF & HTTPS guards
+        for bad_url in ("http://judge0.example.com", "https://localhost", "https://127.0.0.1"):
+            with self.assertRaises(ValueError):
+                j0.resolve_judge0_endpoint("custom", None, bad_url)
+
+        # 4. Schema inference & Java/C++ wrapping across all 56 problems
+        all_probs = [p for d in ALL_DAYS for p in d["problems"]]
+        self.assertEqual(len(all_probs), 56)
+        for p in all_probs:
+            schema = j0.infer_problem_schema(p.get("test_cases", []), p.get("function_name", "solution"))
+            java_src = j0.wrap_java_code("public class Solution { }", schema)
+            cpp_src = j0.wrap_cpp_code("class Solution { };", schema)
+            self.assertIn("public class Main", java_src)
+            self.assertIn(f"sol.{schema['function_name']}(", java_src)
+            self.assertIn("class Solution", java_src)
+            self.assertNotIn("public class Solution", java_src)
+            self.assertIn(f"sol.{schema['function_name']}(", cpp_src)
+
+        # 5. Per-language Code Vault preservation on temporary SQLite DB
+        with tempfile.TemporaryDirectory() as tmpdir:
+            old_sqlite = db.SQLITE_PATH
+            old_init = db._INITIALIZED
+            try:
+                db.SQLITE_PATH = Path(tmpdir) / "vault_test.db"
+                db._INITIALIZED = False
+                user = db.create_user("vaultuser", "vault@example.com", "hash_pw", "Vault User")
+                uid = user["id"]
+
+                db.save_user_solution("p001", "def twoSum(nums, target):\n    return [0, 1]", "python", user_id=uid)
+                db.save_user_solution("p001", "function twoSum(nums, target) { return [0, 1]; }", "javascript", user_id=uid)
+                db.save_user_solution("p001", "class Solution { public int[] twoSum(int[] nums, int target) { return new int[]{0,1}; } }", "java", user_id=uid)
+
+                py_sol = db.get_user_solution("p001", user_id=uid, language="python")
+                js_sol = db.get_user_solution("p001", user_id=uid, language="javascript")
+                cpp_sol = db.get_user_solution("p001", user_id=uid, language="cpp")
+
+                self.assertIn("def twoSum", py_sol["code"])
+                self.assertIn("function twoSum", js_sol["code"])
+                self.assertIsNone(cpp_sol["code"])
+                self.assertEqual(set(py_sol["languages"].keys()), {"python", "javascript", "java"})
+            finally:
+                db.SQLITE_PATH = old_sqlite
+                db._INITIALIZED = old_init
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

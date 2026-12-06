@@ -2,11 +2,14 @@ import { useState, useEffect, useCallback, useMemo } from 'react';
 import useAppStore from '../../stores/appStore';
 import CodeMirror from '@uiw/react-codemirror';
 import { python } from '@codemirror/lang-python';
+import { javascript } from '@codemirror/lang-javascript';
+import { java } from '@codemirror/lang-java';
+import { cpp } from '@codemirror/lang-cpp';
 import { EditorView } from '@codemirror/view';
 import { oneDark } from '@codemirror/theme-one-dark';
 import {
   Play, Zap, CheckCircle2, Loader2, FileCode, Lightbulb,
-  Bookmark, ArrowRight, PanelRightOpen, PanelLeftOpen, RotateCcw, Maximize2, Minimize2
+  Bookmark, ArrowRight, PanelRightOpen, PanelLeftOpen, RotateCcw, Maximize2, Minimize2, Settings
 } from 'lucide-react';
 import {
   generateLevel1Faded,
@@ -14,11 +17,21 @@ import {
   generateLevel3Blank,
   peekNextCodeLine
 } from '../../utils/fadedCodeGenerator';
+import {
+  LANGUAGE_LIST,
+  getDraftStorageKey,
+  getLanguageMeta,
+} from '../../utils/languages';
 import { fireConfettiBurst } from '../../utils/confetti';
 import { useResizablePane } from '../../hooks/useResizablePane';
 import PythonQuestionPane from './PythonQuestionPane';
 import PythonTestCasesPane from './PythonTestCasesPane';
 import EditorSettingsPopover from '../Common/EditorSettingsPopover';
+import RunnerSettingsModal from '../Common/RunnerSettingsModal';
+import {
+  isJudge0Configured,
+  loadJudge0Config,
+} from '../../utils/judge0Config';
 
 const EMPTY_CASES = [];
 
@@ -40,6 +53,8 @@ export default function SandboxTab({ onScroll }) {
   const requestConfirm = useAppStore((s) => s.requestConfirm);
   const resetDraftCode = useAppStore((s) => s.resetDraftCode);
   const editorPrefs = useAppStore((s) => s.editorPrefs);
+  const codeLanguage = useAppStore((s) => s.codeLanguage);
+  const setCodeLanguage = useAppStore((s) => s.setCodeLanguage);
   const isFocusMode = useAppStore((s) => s.isFocusMode);
   const toggleFocusMode = useAppStore((s) => s.toggleFocusMode);
   const draftCodeById = useAppStore((s) => s.draftCodeById);
@@ -47,18 +62,23 @@ export default function SandboxTab({ onScroll }) {
     selectedProblem?.id ? (s.customCasesById[selectedProblem.id] || EMPTY_CASES) : EMPTY_CASES
   );
 
-  const hasSavedDraft =
-    selectedProblem?.id && Object.prototype.hasOwnProperty.call(draftCodeById, selectedProblem.id);
-  const code = hasSavedDraft ? sandboxCode : (sandboxCode || generateLevel3Blank(selectedProblem));
+  const langMeta = getLanguageMeta(codeLanguage);
+  const draftKey = getDraftStorageKey(selectedProblem?.id, codeLanguage);
+  const hasSavedDraft = Boolean(
+    draftKey && Object.prototype.hasOwnProperty.call(draftCodeById, draftKey)
+  );
+  const code = hasSavedDraft ? sandboxCode : (sandboxCode || generateLevel3Blank(selectedProblem, codeLanguage));
   const [activeSideTab, setActiveSideTab] = useState('cases');
   const [selectedCaseIdx, setSelectedCaseIdx] = useState(0);
   const [activeLevel, setActiveLevel] = useState(() =>
-    selectedProblem?.id && useAppStore.getState().draftCodeById[selectedProblem.id] ? 'draft' : 'level3'
+    draftKey && useAppStore.getState().draftCodeById[draftKey] ? 'draft' : 'level3'
   );
   const [mobilePane, setMobilePane] = useState('code'); // 'question' | 'code' | 'tests'
   const [activeHint, setActiveHint] = useState(null);
   const [peekCount, setPeekCount] = useState(0);
   const [savedSuccessMsg, setSavedSuccessMsg] = useState(false);
+  const [judge0Config, setJudge0Config] = useState(() => loadJudge0Config());
+  const [isRunnerModalOpen, setIsRunnerModalOpen] = useState(false);
 
   const {
     size: promptPaneWidth,
@@ -94,11 +114,14 @@ export default function SandboxTab({ onScroll }) {
 
   useEffect(() => {
     if (selectedProblem?.id) {
-      fetchUserSolution(selectedProblem.id);
+      fetchUserSolution(selectedProblem.id, codeLanguage);
     }
-  }, [selectedProblem?.id, fetchUserSolution]);
+  }, [selectedProblem?.id, codeLanguage, fetchUserSolution]);
 
-  const savedSolution = userSavedSolutions[selectedProblem?.id];
+  const savedRecord = userSavedSolutions[selectedProblem?.id];
+  const savedSolution =
+    savedRecord?.languages?.[codeLanguage] ||
+    (savedRecord?.type === codeLanguage && savedRecord?.code ? savedRecord : null);
 
   const testCases = useMemo(
     () => [...(selectedProblem?.test_cases || []), ...customCases],
@@ -121,15 +144,29 @@ export default function SandboxTab({ onScroll }) {
     return { initialParamValues: {}, initialInputStr: '{}', initialExpectedStr: '' };
   }, [selectedProblem]);
 
+  const handleLanguageChange = (nextLang) => {
+    setActiveHint(null);
+    setCodeLanguage(nextLang);
+    const nextDraftKey = getDraftStorageKey(selectedProblem?.id, nextLang);
+    const hasNextDraft = Boolean(
+      nextDraftKey && Object.prototype.hasOwnProperty.call(useAppStore.getState().draftCodeById, nextDraftKey)
+    );
+    setActiveLevel(hasNextDraft ? 'draft' : 'level3');
+  };
+
   const handleLevelChange = (level) => {
     setActiveHint(null);
     if (level === 'level3') {
       setActiveLevel('level3');
-      setSandboxCode(generateLevel3Blank(selectedProblem));
+      setSandboxCode(generateLevel3Blank(selectedProblem, codeLanguage));
     } else if (level === 'level2') {
       setActiveLevel('level2');
-      setSandboxCode(generateLevel2Scaffold(selectedProblem));
+      setSandboxCode(generateLevel2Scaffold(selectedProblem, codeLanguage));
     } else if (level === 'level1') {
+      if (codeLanguage !== 'python') {
+        notify('Faded Blanks uses the Python reference template. Try Level 2 Scaffold or Level 3 Blank!', 'info');
+        return;
+      }
       setActiveLevel('level1');
       setSandboxCode(generateLevel1Faded(selectedProblem?.solution_code));
     } else if (level === 'vault') {
@@ -137,14 +174,17 @@ export default function SandboxTab({ onScroll }) {
         setActiveLevel('vault');
         setSandboxCode(savedSolution.code);
       } else {
-        notify('No saved solution yet. Pass all test cases to save your code to Vault.', 'warning');
+        notify(`No saved ${langMeta.shortLabel} solution yet. Pass all test cases to save it to Vault.`, 'warning');
       }
     } else if (level === 'optimal') {
       requestConfirm({
-        title: 'Load Reference Solution?',
-        message: 'Loading the reference solution will overwrite your current draft code.',
+        title: 'Load Python Reference Solution?',
+        message: 'Loading the built-in Python reference solution switches the editor to Python and overwrites your Python draft.',
         confirmLabel: 'Load Reference',
         onConfirm: () => {
+          if (codeLanguage !== 'python') {
+            setCodeLanguage('python');
+          }
           setActiveLevel('optimal');
           setSandboxCode(selectedProblem?.solution_code || '');
         },
@@ -177,6 +217,11 @@ export default function SandboxTab({ onScroll }) {
 
   const handleRunAll = useCallback(async () => {
     if (!selectedProblem) return;
+    if (langMeta.execution === 'judge0' && !isJudge0Configured(judge0Config)) {
+      notify(`Connect a Judge0 API key or server URL to compile & grade ${langMeta.label} tests.`, 'info', 3800);
+      setIsRunnerModalOpen(true);
+      return;
+    }
     setIsRightPaneMinimized(false);
     setActiveSideTab('results');
     const casesToRun = testCases.map((tc) => ({
@@ -184,18 +229,30 @@ export default function SandboxTab({ onScroll }) {
       expected: tc.expected,
       label: tc.label,
     }));
-    const resData = await runSandbox(code, selectedProblem.function_name, casesToRun, selectedProblem.id);
+    const resData = await runSandbox(
+      code,
+      selectedProblem.function_name,
+      casesToRun,
+      selectedProblem.id,
+      codeLanguage,
+      judge0Config
+    );
     const results = resData?.results;
     if (results && results.length > 0 && results.every((r) => r.passed)) {
-      await savePassingSolution(selectedProblem.id, code, 'python');
+      await savePassingSolution(selectedProblem.id, code, codeLanguage);
       setSavedSuccessMsg(true);
       fireConfettiBurst();
       setTimeout(() => setSavedSuccessMsg(false), 5000);
     }
-  }, [code, runSandbox, savePassingSolution, selectedProblem, setIsRightPaneMinimized, testCases]);
+  }, [code, codeLanguage, judge0Config, langMeta.execution, langMeta.label, notify, runSandbox, savePassingSolution, selectedProblem, setIsRightPaneMinimized, testCases]);
 
   const handleRunSingleCase = useCallback(async (caseIdx = selectedCaseIdx) => {
     if (!selectedProblem) return;
+    if (langMeta.execution === 'judge0' && !isJudge0Configured(judge0Config)) {
+      notify(`Connect a Judge0 API key or server URL to compile & grade ${langMeta.label} tests.`, 'info', 3800);
+      setIsRunnerModalOpen(true);
+      return;
+    }
     const chosen = testCases[caseIdx];
     if (!chosen) {
       handleRunAll();
@@ -207,12 +264,18 @@ export default function SandboxTab({ onScroll }) {
       code,
       selectedProblem.function_name,
       [{ input: chosen.input, expected: chosen.expected, label: chosen.label }],
-      selectedProblem.id
+      selectedProblem.id,
+      codeLanguage,
+      judge0Config
     );
-  }, [code, handleRunAll, runSandbox, selectedCaseIdx, selectedProblem, setIsRightPaneMinimized, testCases]);
+  }, [code, codeLanguage, handleRunAll, judge0Config, langMeta.execution, langMeta.label, notify, runSandbox, selectedCaseIdx, selectedProblem, setIsRightPaneMinimized, testCases]);
 
   const handleDryRunCase = useCallback(async (caseIdx = selectedCaseIdx) => {
     if (!selectedProblem) return;
+    if (codeLanguage !== 'python') {
+      notify('Step-by-step variable tracing runs on Python 3.12 code. Switch to Python to Dry-Run.', 'info', 3200);
+      return;
+    }
     setSandboxCode(code);
     const chosen = testCases[caseIdx] || testCases[0];
     if (chosen) {
@@ -220,7 +283,7 @@ export default function SandboxTab({ onScroll }) {
     }
     await runTrace(selectedProblem.id, caseIdx, chosen?.input, code);
     setActiveTab('dryrun');
-  }, [code, runTrace, selectedCaseIdx, selectedProblem, setActiveTab, setSandboxCode, testCases]);
+  }, [code, codeLanguage, notify, runTrace, selectedCaseIdx, selectedProblem, setActiveTab, setSandboxCode, testCases]);
 
   const handleDryRunMyCode = useCallback(() => {
     handleDryRunCase(selectedCaseIdx);
@@ -228,24 +291,36 @@ export default function SandboxTab({ onScroll }) {
 
   const handleResetDraft = () => {
     if (!selectedProblem) return;
-    const starter = generateLevel3Blank(selectedProblem);
+    const starter = generateLevel3Blank(selectedProblem, codeLanguage);
     requestConfirm({
-      title: 'Reset Draft to Blank Starter?',
-      message: 'This clears your unsaved draft edits for this problem and restores Level 3 blank starter code.',
+      title: `Reset ${langMeta.shortLabel} Draft?`,
+      message: `This clears your unsaved ${langMeta.label} edits for this problem and restores the blank starter signature.`,
       confirmLabel: 'Reset Draft',
       onConfirm: () => {
         setActiveLevel('level3');
         setActiveHint(null);
-        resetDraftCode(selectedProblem.id, starter);
-        notify('Draft reset cleanly.', 'info', 2000);
+        resetDraftCode(selectedProblem.id, starter, codeLanguage);
+        notify(`${langMeta.shortLabel} draft reset cleanly.`, 'info', 2000);
       },
     });
   };
 
   const cmExtensions = useMemo(() => {
     const fontSize = editorPrefs?.fontSize ?? 13;
+    let langExt;
+    if (codeLanguage === 'javascript') {
+      langExt = javascript();
+    } else if (codeLanguage === 'typescript') {
+      langExt = javascript({ typescript: true });
+    } else if (codeLanguage === 'java') {
+      langExt = java();
+    } else if (codeLanguage === 'cpp') {
+      langExt = cpp();
+    } else {
+      langExt = python();
+    }
     const exts = [
-      python(),
+      langExt,
       EditorView.theme({
         '&': { fontSize: `${fontSize}px` },
       }),
@@ -254,7 +329,7 @@ export default function SandboxTab({ onScroll }) {
       exts.push(EditorView.lineWrapping);
     }
     return exts;
-  }, [editorPrefs?.fontSize, editorPrefs?.wordWrapPython]);
+  }, [codeLanguage, editorPrefs?.fontSize, editorPrefs?.wordWrapPython]);
 
   // IDE shortcuts: Ctrl/Cmd+Enter runs tests; Ctrl/Cmd+Shift+Enter runs Dry-Run
   useEffect(() => {
@@ -326,7 +401,34 @@ export default function SandboxTab({ onScroll }) {
             <FileCode size={14} className="text-[#ffa116]" />
             Code & Recall
           </span>
-          <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-[#0d1117] text-[#8b949e] border border-[#30363d]">
+          <select
+            aria-label="Programming Language"
+            value={codeLanguage}
+            onChange={(e) => handleLanguageChange(e.target.value)}
+            className="px-2.5 py-1 rounded-md text-xs font-semibold bg-[#0d1117] text-[#e6edf3] border border-[#30363d] hover:border-[#58a6ff] focus:outline-none focus:border-[#58a6ff] cursor-pointer"
+          >
+            {LANGUAGE_LIST.map((lang) => (
+              <option key={lang.id} value={lang.id}>
+                {lang.label}
+              </option>
+            ))}
+          </select>
+          {langMeta.execution === 'judge0' && (
+            <button
+              type="button"
+              onClick={() => setIsRunnerModalOpen(true)}
+              title="Configure Judge0 API key / server URL for Java & C++"
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                isJudge0Configured(judge0Config)
+                  ? 'bg-[#238636]/15 text-[#3fb950] border-[#238636]/40 hover:bg-[#238636]/25'
+                  : 'bg-[#ffa116]/15 text-[#ffa116] border-[#ffa116]/40 hover:bg-[#ffa116]/25'
+              }`}
+            >
+              <Settings size={11} />
+              <span>{isJudge0Configured(judge0Config) ? 'Judge0 Ready' : 'Setup Runner'}</span>
+            </button>
+          )}
+          <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-[#0d1117] text-[#8b949e] border border-[#30363d] hidden sm:inline">
             {selectedProblem.function_name}()
           </span>
           {savedSuccessMsg && (
@@ -364,31 +466,35 @@ export default function SandboxTab({ onScroll }) {
             <span className="hidden lg:inline">{isFocusMode ? 'Focused' : 'Focus'}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={handlePeekNextLine}
-            className="gh-btn-secondary flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold text-[#ffa116] shadow-xs"
-            title="Reveal only the next logical line without spoiling the whole solution"
-          >
-            <Lightbulb size={13} className="text-[#ffa116]" />
-            <span>Peek Next Line</span>
-            {peekCount > 0 && (
-              <span className="px-1.5 py-0.2 bg-[#ffa116]/20 text-[#ffa116] rounded text-[10px] font-mono font-bold">
-                {peekCount}
-              </span>
-            )}
-          </button>
+          {langMeta.supportsPeek && (
+            <button
+              type="button"
+              onClick={handlePeekNextLine}
+              className="gh-btn-secondary flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold text-[#ffa116] shadow-xs"
+              title="Reveal only the next logical line without spoiling the whole solution"
+            >
+              <Lightbulb size={13} className="text-[#ffa116]" />
+              <span>Peek Next Line</span>
+              {peekCount > 0 && (
+                <span className="px-1.5 py-0.2 bg-[#ffa116]/20 text-[#ffa116] rounded text-[10px] font-mono font-bold">
+                  {peekCount}
+                </span>
+              )}
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={handleDryRunMyCode}
-            disabled={isRunning}
-            className="gh-btn-secondary flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold text-[#e6edf3]"
-            title="Trace your own code step-by-step (Ctrl+Shift+Enter)"
-          >
-            <Zap size={13} className="text-[#58a6ff]" />
-            Dry-Run My Code
-          </button>
+          {langMeta.supportsDryRun && (
+            <button
+              type="button"
+              onClick={handleDryRunMyCode}
+              disabled={isRunning}
+              className="gh-btn-secondary flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold text-[#e6edf3]"
+              title="Trace your own code step-by-step (Ctrl+Shift+Enter)"
+            >
+              <Zap size={13} className="text-[#58a6ff]" />
+              Dry-Run My Code
+            </button>
+          )}
 
           <button
             type="button"
@@ -434,17 +540,19 @@ export default function SandboxTab({ onScroll }) {
             📝 Level 2: Scaffold Recipe
           </button>
 
-          <button
-            type="button"
-            onClick={() => handleLevelChange('level1')}
-            className={`px-2.5 py-1 rounded-md font-semibold text-xs transition-all ${
-              activeLevel === 'level1'
-                ? 'bg-[#21262d] text-white border border-[#30363d] shadow-xs'
-                : 'text-[#8b949e] hover:text-[#c9d1d9] hover:bg-[#161b22]'
-            }`}
-          >
-            🧩 Level 1: Faded Blanks
-          </button>
+          {codeLanguage === 'python' && (
+            <button
+              type="button"
+              onClick={() => handleLevelChange('level1')}
+              className={`px-2.5 py-1 rounded-md font-semibold text-xs transition-all ${
+                activeLevel === 'level1'
+                  ? 'bg-[#21262d] text-white border border-[#30363d] shadow-xs'
+                  : 'text-[#8b949e] hover:text-[#c9d1d9] hover:bg-[#161b22]'
+              }`}
+            >
+              🧩 Level 1: Faded Blanks
+            </button>
+          )}
 
           <button
             type="button"
@@ -576,7 +684,7 @@ export default function SandboxTab({ onScroll }) {
                   <span>Question</span>
                 </button>
               )}
-              <span className="text-[#c9d1d9] font-medium">solution.py</span>
+              <span className="text-[#c9d1d9] font-medium">{langMeta.filename}</span>
               <span className="text-[#484f58]">•</span>
               <span className="text-[#58a6ff] truncate">
                 {activeLevel === 'draft' && 'Restored Draft (Auto-Saved)'}
@@ -588,7 +696,7 @@ export default function SandboxTab({ onScroll }) {
               </span>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              <span className="text-[#8b949e]">Python 3.12</span>
+              <span className="text-[#8b949e]">{langMeta.label} · {langMeta.runtimeBadge}</span>
               {isRightPaneMinimized && (
                 <button
                   type="button"
@@ -649,9 +757,10 @@ export default function SandboxTab({ onScroll }) {
               onRunSingleCase={handleRunSingleCase}
               isRunning={isRunning}
               sandboxResults={sandboxResults}
+              languageLabel={langMeta.label}
               onAddCustomCase={handleAddCustomCase}
               onRemoveCustomCase={handleRemoveCustomCase}
-              onDebugCase={handleDryRunCase}
+              onDebugCase={langMeta.supportsDryRun ? handleDryRunCase : null}
               initialParamValues={initialParamValues}
               initialInputStr={initialInputStr}
               initialExpectedStr={initialExpectedStr}
@@ -659,6 +768,16 @@ export default function SandboxTab({ onScroll }) {
           </div>
         )}
       </div>
+
+      <RunnerSettingsModal
+        isOpen={isRunnerModalOpen}
+        onClose={() => setIsRunnerModalOpen(false)}
+        initialConfig={judge0Config}
+        onSaved={(nextCfg) => {
+          setJudge0Config(nextCfg);
+          notify('Judge0 runner configuration saved in your browser.', 'success', 2400);
+        }}
+      />
     </div>
   );
 }

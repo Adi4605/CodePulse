@@ -77,6 +77,17 @@ export const getDays = () => api.get('/days');
 export const updateStatus = (id, status) => api.patch(`/problems/${id}/status`, { status });
 export const traceRun = (data) => api.post('/trace', data);
 export const runCode = (data) => api.post('/run-code', data);
+export const runRemoteCode = (data, judge0ApiKey = '') =>
+  api.post('/run-remote', data, judge0ApiKey ? { headers: { 'X-Judge0-Api-Key': judge0ApiKey } } : undefined);
+export const testJudge0Key = (judge0Provider, judge0BaseUrl = '', judge0ApiKey = '') =>
+  api.post(
+    '/judge0/test-key',
+    {
+      judge0_provider: judge0Provider,
+      judge0_base_url: judge0BaseUrl || undefined,
+    },
+    judge0ApiKey ? { headers: { 'X-Judge0-Api-Key': judge0ApiKey } } : undefined
+  );
 export const addProblem = (data) => api.post('/problems', data);
 export const searchPlatformQuestions = (platform = 'all', q = '', limit = 24) =>
   api.get('/platforms/search', { params: { platform, q, limit } });
@@ -99,7 +110,8 @@ export const getQuizSprint = () => api.get('/quiz/sprint');
 
 // Personal Code Vault & Notes Endpoints
 export const saveUserSolution = (data) => api.post('/solutions/save', data);
-export const getUserSolution = (id) => api.get(`/solutions/${id}`);
+export const getUserSolution = (id, language = null) =>
+  api.get(`/solutions/${id}`, language ? { params: { language } } : undefined);
 export const saveUserNote = (data) => api.post('/notes/save', data);
 export const getUserNote = (id) => api.get(`/notes/${id}`);
 

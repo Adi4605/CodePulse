@@ -203,7 +203,7 @@ export default function ExplainTab({ onScroll }) {
         <div className="px-4 py-2.5 bg-[#161b22] border-b border-[#30363d] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <TrendingUp size={15} className="text-[#ffa116]" />
-            <h2 className="text-xs font-bold text-white">Optimal Reference Solution</h2>
+            <h2 className="text-xs font-bold text-white">Optimal Reference Solution (Python)</h2>
             <span className="px-1.5 py-0.2 rounded text-[10px] font-mono bg-[#21262d] text-[#8b949e] border border-[#30363d]">
               {showSolution ? 'REVEALED' : 'LOCKED FOR PRACTICE'}
             </span>

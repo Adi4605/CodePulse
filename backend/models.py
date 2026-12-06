@@ -45,6 +45,21 @@ class RunCodeRequest(BaseModel):
     problem_id: Optional[str] = None
 
 
+class Judge0TestKeyRequest(BaseModel):
+    judge0_provider: Literal["rapidapi", "custom"] = "rapidapi"
+    judge0_base_url: Optional[str] = Field(default=None, max_length=240)
+
+
+class RemoteRunCodeRequest(BaseModel):
+    code: str = Field(..., min_length=1, max_length=64_000)
+    language: Literal["java", "cpp"]
+    function_name: str = Field(..., min_length=1, max_length=80, pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,79}$")
+    test_cases: list[dict] = Field(default_factory=list, max_length=30)
+    problem_id: Optional[str] = None
+    judge0_provider: Literal["rapidapi", "custom"] = "rapidapi"
+    judge0_base_url: Optional[str] = Field(default=None, max_length=240)
+
+
 class LeetCodeFetchRequest(BaseModel):
     query: str
 
@@ -69,7 +84,7 @@ class RetentionReviewRequest(BaseModel):
 class SaveSolutionRequest(BaseModel):
     problem_id: str
     code: str
-    type: Literal["python", "sql"] = "python"
+    type: Literal["python", "sql", "javascript", "typescript", "java", "cpp"] = "python"
     meta: Optional[dict] = None
 
 

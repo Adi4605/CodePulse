@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import random
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 import database as db
 from auth import get_optional_user, get_required_user
@@ -107,10 +107,14 @@ def save_solution(req: SaveSolutionRequest, user: dict = Depends(get_required_us
 
 
 @router.get("/solutions/{problem_id}")
-def get_solution(problem_id: str, user: dict | None = Depends(get_optional_user)):
-    record = db.get_user_solution(problem_id, user_id=_uid(user))
+def get_solution(
+    problem_id: str,
+    language: str | None = Query(default=None),
+    user: dict | None = Depends(get_optional_user),
+):
+    record = db.get_user_solution(problem_id, user_id=_uid(user), language=language)
     if not record:
-        return {"problem_id": problem_id, "code": None}
+        return {"problem_id": problem_id, "code": None, "languages": {}}
     return record
 
 

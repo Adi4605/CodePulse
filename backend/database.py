@@ -817,7 +817,7 @@ def merge_guest_data(user_id: str, guest_payload: dict[str, Any]) -> dict[str, A
                         (user_id, pid, text, now_iso),
                     )
             for pid, rec in (guest_payload.get("solutions") or {}).items():
-                if isinstance(rec, dict) and str(rec.get("code") or "").strip():
+                if isinstance(rec, dict) and (str(rec.get("code") or "").strip() or isinstance(rec.get("languages"), dict)):
                     row_exists = conn.execute(
                         "SELECT 1 FROM user_solutions_v2 WHERE user_id = ? AND problem_id = ?",
                         (user_id, pid),
@@ -829,6 +829,8 @@ def merge_guest_data(user_id: str, guest_payload: dict[str, Any]) -> dict[str, A
                             "type": str(rec.get("type") or "python"),
                             "saved_at": str(rec.get("saved_at") or now_iso),
                         }
+                        if isinstance(rec.get("languages"), dict):
+                            sol_copy["languages"] = rec["languages"]
                         conn.execute(
                             "INSERT OR REPLACE INTO user_solutions_v2 (user_id, problem_id, data_json) VALUES (?, ?, ?)",
                             (user_id, pid, json.dumps(sol_copy, ensure_ascii=False)),
@@ -1518,6 +1520,26 @@ def get_retention_stats(user_id: str | None = None) -> dict:
 # Personal Code Vault (User-Scoped)
 # ---------------------------------------------------------------------------
 
+def _normalize_solution_languages(record: dict) -> dict[str, dict]:
+    langs_map: dict[str, dict] = {}
+    existing_langs = record.get("languages")
+    if isinstance(existing_langs, dict):
+        for lang_key, entry in existing_langs.items():
+            if isinstance(entry, dict) and entry.get("code"):
+                langs_map[str(lang_key)] = dict(entry)
+    top_code = record.get("code")
+    top_lang = str(record.get("type") or "python")
+    if top_code and top_lang not in langs_map:
+        langs_map[top_lang] = {
+            "code": top_code,
+            "type": top_lang,
+            "saved_at": record.get("saved_at", ""),
+            "character_count": record.get("character_count", len(top_code)),
+            "lines_count": record.get("lines_count", len(top_code.split("\n"))),
+        }
+    return langs_map
+
+
 def save_user_solution(
     problem_id: str,
     code: str,
@@ -1529,20 +1551,32 @@ def save_user_solution(
     if not user_id:
         raise PermissionError("Authentication required")
     now_iso = datetime.now(timezone.utc).isoformat()
-    record = {
-        "problem_id": problem_id,
-        "type": problem_type,
+    lang_key = str(problem_type or "python")
+    lang_entry = {
+        "type": lang_key,
         "code": code,
         "saved_at": now_iso,
         "character_count": len(code),
         "lines_count": len(code.split("\n")),
     }
     if meta:
-        record.update(meta)
+        lang_entry.update(meta)
 
     with _DB_LOCK:
         conn = _connect()
         try:
+            existing_row = conn.execute(
+                "SELECT data_json FROM user_solutions_v2 WHERE user_id = ? AND problem_id = ?",
+                (user_id, problem_id),
+            ).fetchone()
+            existing_rec = json.loads(existing_row["data_json"]) if existing_row else {}
+            langs_map = _normalize_solution_languages(existing_rec) if isinstance(existing_rec, dict) else {}
+            langs_map[lang_key] = lang_entry
+            record = {
+                "problem_id": problem_id,
+                **lang_entry,
+                "languages": langs_map,
+            }
             conn.execute(
                 "INSERT OR REPLACE INTO user_solutions_v2 (user_id, problem_id, data_json) VALUES (?, ?, ?)",
                 (user_id, problem_id, json.dumps(record, ensure_ascii=False)),
@@ -1553,7 +1587,7 @@ def save_user_solution(
     return record
 
 
-def get_user_solution(problem_id: str, user_id: str | None = None) -> dict | None:
+def get_user_solution(problem_id: str, user_id: str | None = None, language: str | None = None) -> dict | None:
     _ensure_initialized()
     if not user_id:
         return None
@@ -1566,7 +1600,26 @@ def get_user_solution(problem_id: str, user_id: str | None = None) -> dict | Non
             ).fetchone()
         finally:
             conn.close()
-    return json.loads(row["data_json"]) if row else None
+    if not row:
+        return None
+    rec = json.loads(row["data_json"])
+    langs_map = _normalize_solution_languages(rec)
+    rec["languages"] = langs_map
+    if language:
+        chosen = langs_map.get(language)
+        if chosen:
+            return {
+                "problem_id": problem_id,
+                **chosen,
+                "languages": langs_map,
+            }
+        return {
+            "problem_id": problem_id,
+            "type": language,
+            "code": None,
+            "languages": langs_map,
+        }
+    return rec
 
 
 def get_all_user_solutions(user_id: str | None = None) -> dict:

@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import os
 import uuid
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 
 import database as db
 from auth import get_optional_user, get_required_user
+from judge0_client import run_judge0_batch, test_judge0_connection
 from leetcode_fetcher import fetch_leetcode_question
 from models import (
     AddProblemRequest,
+    Judge0TestKeyRequest,
     LeetCodeFetchRequest,
     PlatformFetchRequest,
+    RemoteRunCodeRequest,
     RunCodeRequest,
     StatusUpdate,
     TraceRequest,
@@ -244,6 +247,40 @@ def run_code(req: RunCodeRequest):
     _ensure_server_sandbox_enabled()
     results = run_batch(req.code, req.function_name, req.test_cases)
     return {"results": results}
+
+
+@router.post("/judge0/test-key", dependencies=[Depends(rate_limit("judge0_test", 15, 60))])
+def test_judge0_key(
+    req: Judge0TestKeyRequest,
+    x_judge0_api_key: str | None = Header(default=None),
+):
+    try:
+        return test_judge0_connection(req.judge0_provider, x_judge0_api_key, req.judge0_base_url)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/run-remote", dependencies=[Depends(rate_limit("remote_exec", 30, 60))])
+def run_remote_code(
+    req: RemoteRunCodeRequest,
+    x_judge0_api_key: str | None = Header(default=None),
+):
+    try:
+        return run_judge0_batch(
+            code=req.code,
+            language=req.language,
+            function_name=req.function_name,
+            test_cases=req.test_cases,
+            provider=req.judge0_provider,
+            api_key=x_judge0_api_key,
+            custom_base_url=req.judge0_base_url,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
 
 
 @router.post("/seed", dependencies=[Depends(rate_limit("seed_db", 3, 60))])
