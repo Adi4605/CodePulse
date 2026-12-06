@@ -16,23 +16,24 @@ export default function RunnerSettingsModal({ isOpen, onClose, initialConfig, on
   if (!isOpen) return null;
 
   const canTest =
-    cfg.provider === 'custom'
+    cfg.provider === 'godbolt' ||
+    (cfg.provider === 'custom'
       ? Boolean(cfg.baseUrl?.trim())
-      : Boolean(cfg.apiKey && cfg.apiKey.trim().length >= 10);
+      : Boolean(cfg.apiKey && cfg.apiKey.trim().length >= 10));
 
   const handleTest = async () => {
     if (!canTest) return;
     setTesting(true);
     setStatusMsg('');
     try {
-      const res = await testJudge0Key(cfg.provider, cfg.baseUrl.trim(), cfg.apiKey.trim());
+      const res = await testJudge0Key(cfg.provider || 'godbolt', cfg.baseUrl.trim(), cfg.apiKey.trim());
       setStatusOk(true);
       setStatusMsg(
-        `Connected! Java ID: ${res.data?.language_ids?.java ?? 62}, C++ ID: ${res.data?.language_ids?.cpp ?? 54}`
+        `Connected! Java: ${res.data?.language_ids?.java ?? 'java2102'}, C++: ${res.data?.language_ids?.cpp ?? 'g142'}`
       );
     } catch (err) {
       setStatusOk(false);
-      setStatusMsg(extractApiError(err, 'Could not connect to Judge0 server.'));
+      setStatusMsg(extractApiError(err, 'Could not connect to compiler server.'));
     } finally {
       setTesting(false);
     }
@@ -41,7 +42,7 @@ export default function RunnerSettingsModal({ isOpen, onClose, initialConfig, on
   const handleSave = (e) => {
     e.preventDefault();
     const cleaned = {
-      provider: cfg.provider || 'rapidapi',
+      provider: cfg.provider || 'godbolt',
       baseUrl: (cfg.baseUrl || '').trim(),
       apiKey: (cfg.apiKey || '').trim(),
       remember: Boolean(cfg.remember),
@@ -52,7 +53,7 @@ export default function RunnerSettingsModal({ isOpen, onClose, initialConfig, on
   };
 
   const handleClear = () => {
-    const cleared = { provider: 'rapidapi', baseUrl: '', apiKey: '', remember: false };
+    const cleared = { provider: 'godbolt', baseUrl: '', apiKey: '', remember: false };
     setCfg(cleared);
     saveJudge0Config(cleared);
     setStatusMsg('');
@@ -67,7 +68,7 @@ export default function RunnerSettingsModal({ isOpen, onClose, initialConfig, on
           <div className="flex items-center gap-2">
             <Server size={16} className="text-[#ffa116]" />
             <h2 id="runner-modal-title" className="text-sm font-bold text-white">
-              Java & C++ Compiler Runner (Judge0)
+              Java & C++ Cloud Runner
             </h2>
           </div>
           <button
@@ -83,38 +84,53 @@ export default function RunnerSettingsModal({ isOpen, onClose, initialConfig, on
         <form onSubmit={handleSave} className="p-4 space-y-3.5 text-xs">
           <p className="text-[#8b949e] leading-relaxed">
             <strong className="text-[#c9d1d9]">Python, JavaScript & TypeScript</strong> run natively in your browser with zero keys.
-            To compile & grade <strong className="text-[#c9d1d9]">Java 17</strong> and <strong className="text-[#c9d1d9]">C++17</strong> test cases, connect Judge0 CE:
+            <strong className="text-[#c9d1d9]"> Java 17</strong> and <strong className="text-[#c9d1d9]">C++17</strong> run for free via Compiler Explorer by default — no subscription required!
           </p>
 
           <div>
-            <span className="block text-[11px] font-semibold text-[#c9d1d9] mb-1">Runner Mode</span>
-            <div className="grid grid-cols-2 gap-2">
+            <span className="block text-[11px] font-semibold text-[#c9d1d9] mb-1">Runner Provider</span>
+            <div className="grid grid-cols-3 gap-1.5">
               <button
                 type="button"
-                onClick={() => setCfg((prev) => ({ ...prev, provider: 'rapidapi' }))}
-                className={`py-2 px-3 rounded-lg border font-semibold transition-colors ${
-                  cfg.provider !== 'custom'
-                    ? 'bg-[#21262d] text-white border-[#58a6ff]'
+                onClick={() => setCfg((prev) => ({ ...prev, provider: 'godbolt' }))}
+                className={`py-2 px-2 rounded-lg border font-semibold transition-colors text-[11px] ${
+                  (cfg.provider || 'godbolt') === 'godbolt'
+                    ? 'bg-[#238636]/20 text-[#3fb950] border-[#238636]'
                     : 'bg-[#0d1117] text-[#8b949e] border-[#30363d] hover:text-white'
                 }`}
               >
-                RapidAPI Judge0 CE
+                Free Cloud
               </button>
               <button
                 type="button"
                 onClick={() => setCfg((prev) => ({ ...prev, provider: 'custom' }))}
-                className={`py-2 px-3 rounded-lg border font-semibold transition-colors ${
+                className={`py-2 px-2 rounded-lg border font-semibold transition-colors text-[11px] ${
                   cfg.provider === 'custom'
                     ? 'bg-[#21262d] text-white border-[#58a6ff]'
                     : 'bg-[#0d1117] text-[#8b949e] border-[#30363d] hover:text-white'
                 }`}
               >
-                Self-Hosted HTTPS URL
+                Custom Judge0
+              </button>
+              <button
+                type="button"
+                onClick={() => setCfg((prev) => ({ ...prev, provider: 'rapidapi' }))}
+                className={`py-2 px-2 rounded-lg border font-semibold transition-colors text-[11px] ${
+                  cfg.provider === 'rapidapi'
+                    ? 'bg-[#21262d] text-white border-[#58a6ff]'
+                    : 'bg-[#0d1117] text-[#8b949e] border-[#30363d] hover:text-white'
+                }`}
+              >
+                RapidAPI Key
               </button>
             </div>
           </div>
 
-          {cfg.provider === 'custom' ? (
+          {(cfg.provider || 'godbolt') === 'godbolt' ? (
+            <div className="p-2.5 rounded-lg bg-[#238636]/10 border border-[#238636]/30 text-[11px] text-[#3fb950]">
+              Active: Free Compiler Explorer (`godbolt.org`) — compiles & grades Java and C++17 with zero API key or paid plan.
+            </div>
+          ) : cfg.provider === 'custom' ? (
             <div>
               <label htmlFor={baseUrlInputId} className="block text-[11px] font-semibold text-[#c9d1d9] mb-1">
                 Judge0 Base URL (HTTPS)
@@ -130,7 +146,7 @@ export default function RunnerSettingsModal({ isOpen, onClose, initialConfig, on
             </div>
           ) : (
             <div className="p-2.5 rounded-lg bg-[#0d1117] border border-[#30363d] text-[11px] text-[#8b949e]">
-              Get a free RapidAPI key from{' '}
+              Optional RapidAPI key from{' '}
               <a
                 href="https://rapidapi.com/judge0-official/api/judge0-ce"
                 target="_blank"
@@ -143,22 +159,24 @@ export default function RunnerSettingsModal({ isOpen, onClose, initialConfig, on
             </div>
           )}
 
-          <div>
-            <label htmlFor={apiKeyInputId} className="block text-[11px] font-semibold text-[#c9d1d9] mb-1">
-              {cfg.provider === 'custom' ? 'Optional Auth Token (X-Auth-Token)' : 'RapidAPI Key'}
-            </label>
-            <div className="relative">
-              <KeyRound size={13} className="absolute left-3 top-2.5 text-[#8b949e]" />
-              <input
-                id={apiKeyInputId}
-                type="password"
-                value={cfg.apiKey}
-                onChange={(e) => setCfg((prev) => ({ ...prev, apiKey: e.target.value }))}
-                placeholder={cfg.provider === 'custom' ? 'Leave empty if no auth token required' : 'Paste RapidAPI key...'}
-                className="w-full pl-8 pr-3 py-2 rounded-lg bg-[#0d1117] border border-[#30363d] text-[#e6edf3] font-mono focus:outline-none focus:border-[#58a6ff]"
-              />
+          {(cfg.provider === 'custom' || cfg.provider === 'rapidapi') && (
+            <div>
+              <label htmlFor={apiKeyInputId} className="block text-[11px] font-semibold text-[#c9d1d9] mb-1">
+                {cfg.provider === 'custom' ? 'Optional Auth Token (X-Auth-Token)' : 'RapidAPI Key'}
+              </label>
+              <div className="relative">
+                <KeyRound size={13} className="absolute left-3 top-2.5 text-[#8b949e]" />
+                <input
+                  id={apiKeyInputId}
+                  type="password"
+                  value={cfg.apiKey}
+                  onChange={(e) => setCfg((prev) => ({ ...prev, apiKey: e.target.value }))}
+                  placeholder={cfg.provider === 'custom' ? 'Leave empty if no auth token required' : 'Paste RapidAPI key...'}
+                  className="w-full pl-8 pr-3 py-2 rounded-lg bg-[#0d1117] border border-[#30363d] text-[#e6edf3] font-mono focus:outline-none focus:border-[#58a6ff]"
+                />
+              </div>
             </div>
-          </div>
+          )}
 
           <label className="flex items-center gap-2 text-[11px] text-[#8b949e] cursor-pointer">
             <input

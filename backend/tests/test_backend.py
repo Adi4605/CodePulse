@@ -674,6 +674,26 @@ class BackendCoreTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 j0.resolve_judge0_endpoint("custom", None, bad_url)
 
+        # 3b. godbolt free cloud runner & Java/C++ trace instrumentation smoke checks
+        endpoint_url, endpoint_headers = j0.resolve_judge0_endpoint("godbolt", None)
+        self.assertEqual(endpoint_url, "https://godbolt.org")
+        self.assertEqual(endpoint_headers.get("Accept"), "application/json")
+        self.assertIsNotNone(j0.wrap_java_code("public class Solution {}", {"function_name": "twoSum", "params": []}))
+        cpp_inst = j0._instrument_clike_method(
+            "class Solution {\npublic:\n    int f(int x) {\n        int y = x + 1;\n        return y;\n    }\n};",
+            "cpp",
+            "f",
+            ["x"],
+        )
+        self.assertIn("__cp_rt::trace_emit(", cpp_inst)
+        java_inst = j0._instrument_clike_method(
+            "class Solution {\n    public int f(int x) {\n        int y = x + 1;\n        return y;\n    }\n}",
+            "java",
+            "f",
+            ["x"],
+        )
+        self.assertIn("__cpTraceEmit(", java_inst)
+
         # 4. Schema inference & Java/C++ wrapping across all 56 problems
         all_probs = [p for d in ALL_DAYS for p in d["problems"]]
         self.assertEqual(len(all_probs), 56)
@@ -750,15 +770,21 @@ class BackendCoreTests(unittest.TestCase):
 
     def test_all_56_curriculum_problems_pass_python_sandbox(self):
         from seed_data.all_days import ALL_DAYS
+        from seed_data.hidden_cases import HIDDEN_TEST_CASES
 
         probs = [p for d in ALL_DAYS for p in d["problems"]]
         self.assertEqual(len(probs), 56)
         failures = []
+        hidden_count = 0
         for p in probs:
-            res = run_batch(p["solution_code"], p["function_name"], p.get("test_cases", []))
+            hidden = HIDDEN_TEST_CASES.get(p["id"], [])
+            self.assertGreaterEqual(len(hidden), 2, f"Missing hidden cases for {p['id']}")
+            hidden_count += len(hidden)
+            res = run_batch(p["solution_code"], p["function_name"], [*p.get("test_cases", []), *hidden])
             for idx, r in enumerate(res):
                 if not r.get("passed"):
                     failures.append((p["id"], p["title"], idx, r.get("error"), r.get("expected"), r.get("actual")))
+        self.assertEqual(hidden_count, 112)
         self.assertEqual(failures, [])
 
     def test_audit_hardening_guards(self):

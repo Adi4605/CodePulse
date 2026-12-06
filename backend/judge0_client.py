@@ -611,8 +611,6 @@ def wrap_cpp_code(user_code: str, schema: dict[str, Any]) -> str:
 
 using namespace std;
 
-{user_code}
-
 namespace __cp_rt {{
     struct JVal {{
         enum Kind {{ JNULL, JBOOL, JNUM, JSTR, JARR }} kind = JNULL;
@@ -872,7 +870,64 @@ namespace __cp_rt {{
         out.push_back(']');
         return out;
     }}
+    inline string to_json(char c) {{ return esc(string(1, c)); }}
+    template <typename T>
+    inline string to_json(const unordered_set<T>& st) {{
+        string out = "[";
+        bool first = true;
+        for (const auto& item : st) {{
+            if (!first) out.push_back(',');
+            first = false;
+            out += to_json(item);
+        }}
+        out.push_back(']');
+        return out;
+    }}
+    template <typename A, typename B>
+    inline string to_json(const pair<A, B>& pr) {{
+        return "[" + to_json(pr.first) + "," + to_json(pr.second) + "]";
+    }}
+    template <typename K, typename V>
+    inline string to_json(const map<K, V>& mp) {{
+        string out = "{{";
+        bool first = true;
+        for (const auto& kv : mp) {{
+            if (!first) out.push_back(',');
+            first = false;
+            out += to_json(kv.first) + ":" + to_json(kv.second);
+        }}
+        out.push_back('}}');
+        return out;
+    }}
+    template <typename K, typename V>
+    inline string to_json(const unordered_map<K, V>& mp) {{
+        string out = "{{";
+        bool first = true;
+        for (const auto& kv : mp) {{
+            if (!first) out.push_back(',');
+            first = false;
+            out += to_json(kv.first) + ":" + to_json(kv.second);
+        }}
+        out.push_back('}}');
+        return out;
+    }}
+    inline int& trace_count() {{
+        static int c = 0;
+        return c;
+    }}
+    inline void trace_emit(int ln, const string& code, const vector<pair<string, string>>& kv) {{
+        if (trace_count() >= 350) return;
+        ++trace_count();
+        cerr << "__CP_TRACE__{{\\"line\\":" << ln << ",\\"code\\":" << esc(code) << ",\\"vars\\":{{";
+        for (size_t i = 0; i < kv.size(); ++i) {{
+            if (i > 0) cerr << ",";
+            cerr << esc(kv[i].first) << ":" << kv[i].second;
+        }}
+        cerr << "}}}}\\n";
+    }}
 }}
+
+{user_code}
 
 int main() {{
     ios::sync_with_stdio(false);
@@ -921,13 +976,20 @@ def resolve_judge0_endpoint(
     api_key: str | None,
     custom_base_url: str | None = None,
 ) -> tuple[str, dict[str, str]]:
-    prov = (provider or "rapidapi").strip().lower()
+    prov = (provider or "godbolt").strip().lower()
     key = (api_key or "").strip()
+
+    if prov == "godbolt":
+        return "https://godbolt.org", {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "CodePulse/1.0",
+        }
 
     if prov == "rapidapi":
         if len(key) < 10:
             raise ValueError(
-                "Please enter your RapidAPI Judge0 key (stored only in your browser) or switch to a custom Judge0 URL."
+                "Please enter your RapidAPI Judge0 key (stored only in your browser) or switch to Free Cloud Runner."
             )
         return DEFAULT_RAPIDAPI_URL, {
             "X-RapidAPI-Key": key,
@@ -1066,6 +1128,13 @@ def test_judge0_connection(
     api_key: str | None,
     custom_base_url: str | None = None,
 ) -> dict[str, Any]:
+    prov = (provider or "godbolt").strip().lower()
+    if prov == "godbolt":
+        _, headers = resolve_judge0_endpoint("godbolt", None)
+        status, raw = _pinned_https_request("GET", "https://godbolt.org/api/compiler/g142", headers, timeout=15)
+        if status != 200:
+            raise RuntimeError(f"Compiler Explorer returned HTTP {status}: {raw[:180]}")
+        return {"ok": True, "provider": "godbolt", "language_ids": {"java": "java2102", "cpp": "g142"}}
     base_url, headers = resolve_judge0_endpoint(provider, api_key, custom_base_url)
     status, raw = _pinned_https_request("GET", f"{base_url}/languages", headers, timeout=15)
     if status in (401, 403):
@@ -1078,39 +1147,60 @@ def test_judge0_connection(
     return {"ok": True, "language_ids": langs}
 
 
-def run_judge0_batch(
-    code: str,
+def _execute_wrapped_source(
+    full_source: str,
     language: str,
-    function_name: str,
-    test_cases: list[dict],
+    stdin_json: str,
     provider: str,
-    api_key: str | None,
+    api_key: str | None = None,
     custom_base_url: str | None = None,
-    schema_cases: list[dict] | None = None,
-    problem_id: str | None = None,
-) -> dict[str, Any]:
-    base_url, headers = resolve_judge0_endpoint(provider, api_key, custom_base_url)
-    signature_cases = schema_cases if schema_cases else test_cases
-    schema = infer_problem_schema(signature_cases, function_name)
-    ignore_order = bool(problem_id and problem_id in UNORDERED_PROBLEM_IDS)
+) -> dict[str, str]:
+    """Execute wrapped Java/C++ program via free Compiler Explorer (godbolt) or Judge0."""
+    prov = (provider or "godbolt").strip().lower()
+    if prov == "godbolt":
+        compiler_id = "java2102" if language == "java" else "g142"
+        src_to_compile = full_source
+        if language == "java":
+            src_to_compile = src_to_compile.replace("public class Main", "class Main", 1)
+        req_body = json.dumps({
+            "source": src_to_compile,
+            "lang": "java" if language == "java" else "c++",
+            "options": {
+                "userArguments": "-std=c++17 -O2" if language == "cpp" else "",
+                "compilerOptions": {"executorRequest": True},
+                "executeParameters": {"args": "", "stdin": stdin_json},
+            },
+        }).encode("utf-8")
+        _, headers = resolve_judge0_endpoint("godbolt", None)
+        status, raw = _pinned_https_request(
+            "POST",
+            f"https://godbolt.org/api/compiler/{compiler_id}/compile",
+            headers,
+            body=req_body,
+            timeout=25,
+        )
+        if status == 429:
+            raise ValueError("Free cloud compiler is busy (429). Wait a moment and run again.")
+        if status not in (200, 201):
+            raise RuntimeError(f"Compiler Explorer failed ({status}): {raw[:220]}")
+        sub = json.loads(raw)
+        build_res = sub.get("buildResult") or {}
+        if int(build_res.get("code", 0) or 0) != 0:
+            err_lines = [str(item.get("text", "")) for item in (build_res.get("stderr") or [])]
+            if not err_lines:
+                err_lines = [str(item.get("text", "")) for item in (build_res.get("stdout") or [])]
+            return {"compile_error": "\n".join(err_lines).strip() or "Compilation failed.", "stdout": "", "stderr": "", "status_desc": "Compilation Error"}
+        if sub.get("timedOut"):
+            return {"compile_error": "", "stdout": "", "stderr": "Execution timed out on remote sandbox.", "status_desc": "Time Limit Exceeded"}
+        stdout_txt = "\n".join(str(item.get("text", "")) for item in (sub.get("stdout") or []))
+        stderr_txt = "\n".join(str(item.get("text", "")) for item in (sub.get("stderr") or []))
+        exit_code = sub.get("code", 0)
+        desc = "Accepted" if exit_code == 0 else f"Runtime Error (exit {exit_code})"
+        return {"compile_error": "", "stdout": stdout_txt, "stderr": stderr_txt, "status_desc": desc}
 
-    if language == "java":
-        full_source = wrap_java_code(code, schema)
-    elif language == "cpp":
-        full_source = wrap_cpp_code(code, schema)
-    else:
-        raise ValueError(f"Remote execution only supports Java and C++, not '{language}'.")
-
-    # Pack positional arguments per test case as JSON array on stdin
-    packed_cases = []
-    for tc in test_cases or []:
-        inp = (tc or {}).get("input") or {}
-        packed_cases.append([inp.get(pname) for pname, _ in schema["params"]])
-    stdin_json = json.dumps(packed_cases, ensure_ascii=False)
-
+    base_url, headers = resolve_judge0_endpoint(prov, api_key, custom_base_url)
     lang_ids = _pick_language_ids(base_url, headers)
     lang_id = lang_ids[language]
-
     req_body = json.dumps({
         "language_id": lang_id,
         "source_code": _b64_encode(full_source),
@@ -1134,7 +1224,6 @@ def run_judge0_batch(
         raise RuntimeError(f"Judge0 submission failed ({status}): {raw[:220]}")
 
     sub = json.loads(raw)
-    # Handle async Judge0 instances that return a token even with wait=true
     token = sub.get("token")
     attempts = 0
     while (sub.get("status", {}).get("id") in (1, 2)) and token and attempts < 14:
@@ -1155,17 +1244,58 @@ def run_judge0_batch(
 
     st_id = (sub.get("status") or {}).get("id", 0)
     st_desc = (sub.get("status") or {}).get("description", "Execution Failed")
-
     if st_id in (1, 2):
         raise RuntimeError("Judge0 remote queue timed out waiting for compilation/execution. Please retry.")
-
     if st_id == 6:
-        compile_err = _b64_decode(sub.get("compile_output")) or st_desc
-        return {"results": [], "error": f"Compile Error ({language.upper()}):\n{compile_err.strip()}"}
+        return {"compile_error": (_b64_decode(sub.get("compile_output")) or st_desc).strip(), "stdout": "", "stderr": "", "status_desc": st_desc}
 
     stdout_txt = _b64_decode(sub.get("stdout"))
-    stderr_txt = _b64_decode(sub.get("stderr"))
-    msg_txt = _b64_decode(sub.get("message"))
+    stderr_txt = (_b64_decode(sub.get("stderr")) or _b64_decode(sub.get("message"))).strip()
+    return {"compile_error": "", "stdout": stdout_txt, "stderr": stderr_txt, "status_desc": st_desc}
+
+
+def run_judge0_batch(
+    code: str,
+    language: str,
+    function_name: str,
+    test_cases: list[dict],
+    provider: str = "godbolt",
+    api_key: str | None = None,
+    custom_base_url: str | None = None,
+    schema_cases: list[dict] | None = None,
+    problem_id: str | None = None,
+) -> dict[str, Any]:
+    signature_cases = schema_cases if schema_cases else test_cases
+    schema = infer_problem_schema(signature_cases, function_name)
+    ignore_order = bool(problem_id and problem_id in UNORDERED_PROBLEM_IDS)
+
+    if language == "java":
+        full_source = wrap_java_code(code, schema)
+    elif language == "cpp":
+        full_source = wrap_cpp_code(code, schema)
+    else:
+        raise ValueError(f"Remote execution only supports Java and C++, not '{language}'.")
+
+    packed_cases = []
+    for tc in test_cases or []:
+        inp = (tc or {}).get("input") or {}
+        packed_cases.append([inp.get(pname) for pname, _ in schema["params"]])
+    stdin_json = json.dumps(packed_cases, ensure_ascii=False)
+
+    exec_out = _execute_wrapped_source(
+        full_source=full_source,
+        language=language,
+        stdin_json=stdin_json,
+        provider=provider,
+        api_key=api_key,
+        custom_base_url=custom_base_url,
+    )
+    if exec_out.get("compile_error"):
+        return {"results": [], "error": f"Compile Error ({language.upper()}):\n{exec_out['compile_error']}"}
+
+    stdout_txt = exec_out.get("stdout", "")
+    stderr_txt = exec_out.get("stderr", "")
+    st_desc = exec_out.get("status_desc", "Execution Failed")
 
     parsed_lines: list[dict[str, Any]] = []
     for line in stdout_txt.splitlines():
@@ -1177,7 +1307,7 @@ def run_judge0_batch(
                 pass
 
     if not parsed_lines:
-        detail = stderr_txt.strip() or msg_txt.strip() or st_desc
+        detail = stderr_txt.strip() or st_desc
         return {"results": [], "error": f"{st_desc}:\n{detail}"}
 
     results = []
@@ -1185,7 +1315,7 @@ def run_judge0_batch(
         case_out = parsed_lines[idx] if idx < len(parsed_lines) else None
         expected = tc.get("expected")
         if case_out is None:
-            err_msg = stderr_txt.strip() or msg_txt.strip() or st_desc
+            err_msg = stderr_txt.strip() or st_desc
             results.append({
                 "label": tc.get("label", ""),
                 "input": tc.get("input", {}),
@@ -1211,3 +1341,247 @@ def run_judge0_batch(
                 "passed": passed,
             })
     return {"results": results}
+
+
+_CLIKE_CTRL_RE = re.compile(r"^\s*(if|else\s+if|else|for|while|switch|try|catch|do)\b")
+_CLIKE_TYPE_PREFIX = (
+    r"(?:const\s+|final\s+|unsigned\s+|long\s+|static\s+|auto\s+|int|double|float|"
+    r"boolean|bool|char|String|string|size_t|vector<[^>]+>|List<[^>]+>|Map<[^>]+>|"
+    r"Set<[^>]+>|unordered_map<[^>]+>|unordered_set<[^>]+>|map<[^>]+>|set<[^>]+>|"
+    r"stack<[^>]+>|queue<[^>]+>)"
+)
+_CLIKE_DECL_RE = re.compile(rf"^\s*{_CLIKE_TYPE_PREFIX}\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:=|;|,|\()")
+_CLIKE_FOR_DECL_RE = re.compile(rf"\bfor\s*\(\s*{_CLIKE_TYPE_PREFIX}\s+([A-Za-z_][A-Za-z0-9_]*)\s*[=:]")
+
+
+def _instrument_clike_method(user_code: str, language: str, function_name: str, param_names: list[str]) -> str:
+    """Safely inject line trace probes inside explicit block statements of the target method."""
+    lines = (user_code or "").splitlines()
+    fn_re = re.compile(rf"\b{re.escape(function_name)}\s*\([^)]*\)\s*\{{")
+    in_fn = False
+    fn_depth = 0
+    seen_vars: list[tuple[str, int]] = [(p, 1) for p in param_names]
+    out_lines: list[str] = []
+
+    java_helper = (
+        'static int __cpTraceCount = 0;\n'
+        'static void __cpTraceEmit(int ln, String code, Object... kv) {\n'
+        '    if (__cpTraceCount >= 350) return;\n'
+        '    __cpTraceCount++;\n'
+        '    StringBuilder sb = new StringBuilder();\n'
+        '    sb.append("__CP_TRACE__{\\"line\\":").append(ln).append(",\\"code\\":").append(Main.esc(code)).append(",\\"vars\\":{");\n'
+        '    for (int i = 0; i + 1 < kv.length; i += 2) {\n'
+        '        if (i > 0) sb.append(",");\n'
+        '        sb.append(Main.esc(String.valueOf(kv[i]))).append(":").append(Main.toJson(kv[i + 1]));\n'
+        '    }\n'
+        '    sb.append("}}");\n'
+        '    System.err.println(sb.toString());\n'
+        '}\n'
+    )
+
+    def _active_names(cur_depth: int) -> list[str]:
+        names: list[str] = []
+        for vn, vd in seen_vars:
+            if vd <= cur_depth and vn not in names:
+                names.append(vn)
+        return names[:10]
+
+    def _emit_call(line_no: int, code_text: str, vars_snapshot: list[str]) -> str:
+        safe_code = json.dumps(code_text.strip()[:120])
+        if language == "java":
+            pairs = ", ".join(f'"{v}", {v}' for v in vars_snapshot)
+            return f"__cpTraceEmit({line_no}, {safe_code}{', ' + pairs if pairs else ''});"
+        pairs = ", ".join(f'{{"{v}", __cp_rt::to_json({v})}}' for v in vars_snapshot)
+        return f"__cp_rt::trace_emit({line_no}, {safe_code}, {{{pairs}}});"
+
+    prev_stripped = ""
+    for idx, line in enumerate(lines, start=1):
+        stripped = line.strip()
+        if not in_fn and fn_re.search(stripped):
+            in_fn = True
+            fn_depth = stripped.count("{") - stripped.count("}")
+            out_lines.append(line)
+            if fn_depth > 0:
+                out_lines.append(_emit_call(idx, stripped, _active_names(fn_depth)))
+            prev_stripped = stripped
+            continue
+
+        if in_fn:
+            open_b = stripped.count("{")
+            close_b = stripped.count("}")
+            next_depth = fn_depth + open_b - close_b
+            braceless_parent = bool(_CLIKE_CTRL_RE.match(prev_stripped) and not prev_stripped.endswith("{") and not prev_stripped.endswith(";"))
+            skip_stmt = (
+                not stripped
+                or stripped.startswith("//")
+                or stripped.startswith("/*")
+                or stripped.startswith("*")
+                or stripped.startswith("#")
+                or braceless_parent
+            )
+
+            if next_depth < fn_depth:
+                seen_vars = [(vn, vd) for vn, vd in seen_vars if vd <= next_depth]
+
+            for_m = _CLIKE_FOR_DECL_RE.search(stripped)
+            if for_m and next_depth >= 1:
+                vname = for_m.group(1)
+                if all(vn != vname for vn, _ in seen_vars):
+                    seen_vars.append((vname, next_depth))
+
+            decl_m = _CLIKE_DECL_RE.match(stripped)
+            if decl_m and next_depth >= 1:
+                vname = decl_m.group(1)
+                if (
+                    all(vn != vname for vn, _ in seen_vars)
+                    and vname not in ("main", "Solution", function_name)
+                    and "(" not in stripped.split("=")[0]
+                ):
+                    seen_vars.append((vname, next_depth))
+
+            if not skip_stmt and fn_depth >= 1 and next_depth >= 1:
+                if stripped.startswith("return ") or stripped == "return;":
+                    out_lines.append(_emit_call(idx, stripped, _active_names(fn_depth)))
+                    out_lines.append(line)
+                elif stripped.endswith(";") and not _CLIKE_CTRL_RE.match(stripped):
+                    out_lines.append(line)
+                    out_lines.append(_emit_call(idx, stripped, _active_names(next_depth)))
+                elif stripped.endswith("{") and re.match(r"^(for|while)\s*\(", stripped):
+                    out_lines.append(line)
+                    out_lines.append(_emit_call(idx, stripped, _active_names(next_depth)))
+                else:
+                    out_lines.append(line)
+            else:
+                out_lines.append(line)
+
+            fn_depth = next_depth
+            if fn_depth <= 0:
+                in_fn = False
+        else:
+            out_lines.append(line)
+        if stripped:
+            prev_stripped = stripped
+
+    instrumented = "\n".join(out_lines)
+    if language == "java":
+        return re.sub(r"(\b(?:public\s+)?class\s+Solution\s*\{)", r"\1\n" + java_helper, instrumented, count=1)
+    return instrumented
+
+
+def trace_remote_code(
+    code: str,
+    language: str,
+    function_name: str,
+    func_args: dict,
+    test_cases: list[dict] | None = None,
+    provider: str = "godbolt",
+    api_key: str | None = None,
+    custom_base_url: str | None = None,
+) -> dict[str, Any]:
+    """Execute one test case in Java/C++ and collect line-by-line variable trace steps."""
+    one_case = [{"input": func_args or {}, "expected": None, "label": "Trace"}]
+    schema_cases = test_cases if test_cases else one_case
+    schema = infer_problem_schema(schema_cases, function_name)
+    param_names = [pname for pname, _ in schema["params"]]
+    packed = [[(func_args or {}).get(pname) for pname in param_names]]
+    stdin_json = json.dumps(packed, ensure_ascii=False)
+
+    instrumented = _instrument_clike_method(code, language, function_name, param_names)
+    full_inst = wrap_java_code(instrumented, schema) if language == "java" else wrap_cpp_code(instrumented, schema)
+    exec_out = _execute_wrapped_source(
+        full_source=full_inst,
+        language=language,
+        stdin_json=stdin_json,
+        provider=provider,
+        api_key=api_key,
+        custom_base_url=custom_base_url,
+    )
+
+    used_fallback = False
+    if exec_out.get("compile_error"):
+        # Fallback cleanly to un-instrumented execution if exotic syntax rejected probes
+        used_fallback = True
+        full_plain = wrap_java_code(code, schema) if language == "java" else wrap_cpp_code(code, schema)
+        exec_out = _execute_wrapped_source(
+            full_source=full_plain,
+            language=language,
+            stdin_json=stdin_json,
+            provider=provider,
+            api_key=api_key,
+            custom_base_url=custom_base_url,
+        )
+        if exec_out.get("compile_error"):
+            return {
+                "steps": [],
+                "final_output": None,
+                "stdout": "",
+                "error": f"Compile Error ({language.upper()}):\n{exec_out['compile_error']}",
+            }
+
+    stdout_txt = exec_out.get("stdout", "")
+    stderr_txt = exec_out.get("stderr", "")
+    final_output = None
+    case_stdout = ""
+    case_err = None
+    for line in stdout_txt.splitlines():
+        idx = line.find("__CP_CASE__")
+        if idx != -1:
+            try:
+                parsed = json.loads(line[idx + len("__CP_CASE__"):])
+                final_output = parsed.get("actual")
+                case_stdout = parsed.get("stdout", "")
+                case_err = parsed.get("error")
+            except Exception:
+                pass
+
+    steps: list[dict[str, Any]] = [
+        {
+            "step_number": 1,
+            "line_number": 1,
+            "code_line": f"{function_name}({', '.join(param_names)})",
+            "variables": func_args or {},
+            "step_explanation": f"Call `{function_name}` with initial arguments.",
+            "event": "call",
+        }
+    ]
+    step_no = 2
+    remaining_err: list[str] = []
+    for err_line in stderr_txt.splitlines():
+        t_idx = err_line.find("__CP_TRACE__")
+        if t_idx != -1:
+            try:
+                ev = json.loads(err_line[t_idx + len("__CP_TRACE__"):])
+                steps.append({
+                    "step_number": step_no,
+                    "line_number": int(ev.get("line") or 1),
+                    "code_line": str(ev.get("code") or ""),
+                    "variables": ev.get("vars") or {},
+                    "step_explanation": f"Executed line {ev.get('line')}: `{ev.get('code', '')}`",
+                    "event": "line",
+                })
+                step_no += 1
+            except Exception:
+                pass
+        elif err_line.strip():
+            remaining_err.append(err_line)
+
+    steps.append({
+        "step_number": step_no,
+        "line_number": steps[-1]["line_number"],
+        "code_line": f"return {json.dumps(final_output)}",
+        "variables": {**(steps[-1]["variables"] or {}), "__return__": final_output},
+        "step_explanation": (
+            f"Finished `{function_name}` ({language.upper()} summary mode) -> returned {json.dumps(final_output)}"
+            if used_fallback
+            else f"`{function_name}` returned {json.dumps(final_output)}"
+        ),
+        "event": "return",
+    })
+
+    combined_err = case_err or ("\n".join(remaining_err).strip() if not steps else None)
+    return {
+        "steps": steps,
+        "final_output": final_output,
+        "stdout": case_stdout,
+        "error": combined_err,
+    }

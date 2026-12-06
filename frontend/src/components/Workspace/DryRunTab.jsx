@@ -2,6 +2,9 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import useAppStore from '../../stores/appStore';
 import CodeMirror from '@uiw/react-codemirror';
 import { python } from '@codemirror/lang-python';
+import { javascript } from '@codemirror/lang-javascript';
+import { java } from '@codemirror/lang-java';
+import { cpp } from '@codemirror/lang-cpp';
 import { Decoration, EditorView, ViewPlugin } from '@codemirror/view';
 import { oneDark } from '@codemirror/theme-one-dark';
 import PlaybackControls from '../DryRun/PlaybackControls';
@@ -9,6 +12,8 @@ import VariableInspector from '../DryRun/VariableInspector';
 import StepLogTable from '../DryRun/StepLogTable';
 import { Play, Loader2, AlertCircle, Code, ArrowRight, Sparkles, FastForward } from 'lucide-react';
 import { generateLevel3Blank } from '../../utils/fadedCodeGenerator';
+import { getLanguageMeta } from '../../utils/languages';
+import { loadJudge0Config } from '../../utils/judge0Config';
 
 const EMPTY_CASES = [];
 const VIEW_ACTIVE_LINE = new WeakMap();
@@ -44,8 +49,8 @@ const traceHighlightPlugin = ViewPlugin.fromClass(
 export default function DryRunTab({ onScroll }) {
   const selectedProblem = useAppStore((s) => s.selectedProblem);
   const sandboxCode = useAppStore((s) => s.sandboxCode);
+  const setSandboxCode = useAppStore((s) => s.setSandboxCode);
   const codeLanguage = useAppStore((s) => s.codeLanguage);
-  const setCodeLanguage = useAppStore((s) => s.setCodeLanguage);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const traceResult = useAppStore((s) => s.traceResult);
   const activeTraceCaseIdx = useAppStore((s) => s.activeTraceCaseIdx);
@@ -79,8 +84,18 @@ export default function DryRunTab({ onScroll }) {
 
   const cmExtensions = useMemo(() => {
     const fontSize = editorPrefs?.fontSize ?? 13;
+    const langExt =
+      codeLanguage === 'javascript'
+        ? javascript()
+        : codeLanguage === 'typescript'
+          ? javascript({ typescript: true })
+          : codeLanguage === 'java'
+            ? java()
+            : codeLanguage === 'cpp'
+              ? cpp()
+              : python();
     const exts = [
-      python(),
+      langExt,
       EditorView.editable.of(false),
       EditorView.theme({ '&': { fontSize: `${fontSize}px` } }),
       traceHighlightPlugin,
@@ -89,16 +104,26 @@ export default function DryRunTab({ onScroll }) {
       exts.push(EditorView.lineWrapping);
     }
     return exts;
-  }, [editorPrefs?.fontSize, editorPrefs?.wordWrapPython]);
+  }, [codeLanguage, editorPrefs?.fontSize, editorPrefs?.wordWrapPython]);
 
   const previewCmExtensions = useMemo(() => {
     const fontSize = editorPrefs?.fontSize ?? 13;
-    const exts = [python(), EditorView.theme({ '&': { fontSize: `${fontSize}px` } })];
+    const langExt =
+      codeLanguage === 'javascript'
+        ? javascript()
+        : codeLanguage === 'typescript'
+          ? javascript({ typescript: true })
+          : codeLanguage === 'java'
+            ? java()
+            : codeLanguage === 'cpp'
+              ? cpp()
+              : python();
+    const exts = [langExt, EditorView.theme({ '&': { fontSize: `${fontSize}px` } })];
     if (editorPrefs?.wordWrapPython) {
       exts.push(EditorView.lineWrapping);
     }
     return exts;
-  }, [editorPrefs?.fontSize, editorPrefs?.wordWrapPython]);
+  }, [codeLanguage, editorPrefs?.fontSize, editorPrefs?.wordWrapPython]);
 
   useEffect(() => {
     const view = dryRunViewRef.current;
@@ -134,12 +159,17 @@ export default function DryRunTab({ onScroll }) {
     notify('Reached final variable update in this trace.', 'info', 2000);
   };
 
+  const langMeta = getLanguageMeta(codeLanguage);
   // Strictly use the code written by the user (fallback only to blank signature stub, never reference solution)
   const userCode = sandboxCode && sandboxCode.trim()
     ? sandboxCode
-    : generateLevel3Blank(selectedProblem);
+    : generateLevel3Blank(selectedProblem, codeLanguage);
 
-  const isOnlyStub = !userCode || /^\s*def\s+[^\n]+:\s*(pass|\.\.\.|#[^\n]*|\s)*$/s.test(userCode);
+  const isOnlyStub =
+    !userCode ||
+    (codeLanguage === 'python'
+      ? /^\s*def\s+[^\n]+:\s*(pass|\.\.\.|#[^\n]*|\s)*$/s.test(userCode)
+      : !userCode.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '').trim());
 
   // Autoplay steps cleanly
   useEffect(() => {
@@ -169,41 +199,8 @@ export default function DryRunTab({ onScroll }) {
       customInputParsed = allCases[selectedTestCase]?.input || null;
     }
     const useIndex = !useCustom && customInputParsed === null ? selectedTestCase : null;
-    await runTrace(selectedProblem.id, useIndex, customInputParsed, userCode);
+    await runTrace(selectedProblem.id, useIndex, customInputParsed, userCode, codeLanguage, loadJudge0Config());
   };
-
-  if (codeLanguage !== 'python') {
-    return (
-      <div onScroll={onScroll} className="h-full overflow-y-auto p-6 bg-[#0d1117] font-sans">
-        <div className="max-w-xl mx-auto bg-[#161b22] border border-[#30363d] rounded-xl p-5 space-y-3">
-          <div className="flex items-center gap-2 text-white font-bold text-sm">
-            <Code size={16} className="text-[#ffa116]" />
-            <span>Step-by-Step Dry-Run Runs Python 3.12</span>
-          </div>
-          <p className="text-xs text-[#8b949e] leading-relaxed">
-            Line-by-line variable inspection uses Pyodide&apos;s live Python execution tracer.
-            You are currently editing in <strong className="text-[#e6edf3]">{codeLanguage}</strong> (your draft stays auto-saved).
-          </p>
-          <div className="flex items-center gap-2 flex-wrap pt-1">
-            <button
-              type="button"
-              onClick={() => setCodeLanguage('python')}
-              className="gh-btn-primary px-3.5 py-1.5 rounded-lg text-xs font-bold"
-            >
-              Switch to Python 3.12 Draft
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('sandbox')}
-              className="gh-btn-secondary px-3.5 py-1.5 rounded-lg text-xs font-semibold text-[#e6edf3]"
-            >
-              Back to Code & Solve
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div onScroll={onScroll} className="h-full overflow-y-auto p-5 space-y-4 bg-[#0d1117] font-sans">
@@ -213,10 +210,10 @@ export default function DryRunTab({ onScroll }) {
           <div>
             <h3 className="text-xs font-bold uppercase tracking-wider text-white flex items-center gap-2">
               <Code size={14} className="text-[#ffa116]" />
-              Dry-Run Your Written Code
+              Dry-Run Your Written Code ({langMeta.label})
             </h3>
             <p className="text-[11px] text-[#8b949e] mt-0.5">
-              Traces strictly the Python code you wrote in <strong className="text-[#c9d1d9]">Code & Solve</strong> step by step.
+              Traces strictly the {langMeta.label} code you wrote in <strong className="text-[#c9d1d9]">Code & Solve</strong> step by step.
             </p>
           </div>
           <button
@@ -230,7 +227,7 @@ export default function DryRunTab({ onScroll }) {
         {isOnlyStub && (
           <div className="p-3 rounded-lg bg-[#ffa116]/10 border border-[#ffa116]/30 text-xs text-[#ffc01e] flex items-center justify-between gap-3">
             <span>
-              Your editor still contains only the empty <code className="font-mono bg-[#0d1117] px-1 rounded">pass</code> stub. Write your logic first (here or in Code & Solve) to watch each line execute!
+              Your editor still contains only the empty starter stub. Write your {langMeta.shortLabel} logic first (here or in Code & Solve) to watch each step execute!
             </span>
           </div>
         )}

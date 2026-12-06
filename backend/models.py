@@ -46,7 +46,7 @@ class RunCodeRequest(BaseModel):
 
 
 class Judge0TestKeyRequest(BaseModel):
-    judge0_provider: Literal["rapidapi", "custom"] = "rapidapi"
+    judge0_provider: Literal["godbolt", "rapidapi", "custom"] = "godbolt"
     judge0_base_url: Optional[str] = Field(default=None, max_length=240)
 
 
@@ -56,7 +56,17 @@ class RemoteRunCodeRequest(BaseModel):
     function_name: str = Field(..., min_length=1, max_length=80, pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,79}$")
     test_cases: list[dict] = Field(default_factory=list, max_length=30)
     problem_id: Optional[str] = None
-    judge0_provider: Literal["rapidapi", "custom"] = "rapidapi"
+    judge0_provider: Literal["godbolt", "rapidapi", "custom"] = "godbolt"
+    judge0_base_url: Optional[str] = Field(default=None, max_length=240)
+
+
+class RemoteTraceRequest(BaseModel):
+    code: str = Field(..., min_length=1, max_length=64_000)
+    language: Literal["java", "cpp"]
+    function_name: str = Field(..., min_length=1, max_length=80, pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,79}$")
+    func_args: dict = Field(default_factory=dict)
+    problem_id: Optional[str] = None
+    judge0_provider: Literal["godbolt", "rapidapi", "custom"] = "godbolt"
     judge0_base_url: Optional[str] = Field(default=None, max_length=240)
 
 

@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 import {
-  Play, CheckCircle2, XCircle, Loader2, Terminal, Plus, Trash2, PanelRightClose, Zap
+  Play, CheckCircle2, XCircle, Loader2, Terminal, Plus, Trash2, PanelRightClose, Zap, Send, Lock
 } from 'lucide-react';
 
 export default function PythonTestCasesPane({
@@ -12,9 +12,11 @@ export default function PythonTestCasesPane({
   setActiveSideTab,
   testCases,
   builtinCount,
+  hiddenCount = 0,
   selectedCaseIdx,
   setSelectedCaseIdx,
   onRunAll,
+  onSubmit,
   onRunSingleCase,
   isRunning,
   sandboxResults,
@@ -262,7 +264,7 @@ export default function PythonTestCasesPane({
             {sandboxResults?.results && (
               <div className="space-y-3">
                 <div
-                  className={`p-3 rounded-lg border flex items-center justify-between ${
+                  className={`p-3 rounded-lg border flex items-center justify-between flex-wrap gap-2 ${
                     totalCount === 0
                       ? 'bg-[#161b22] border-[#30363d] text-[#8b949e]'
                       : passedCount === totalCount
@@ -270,20 +272,39 @@ export default function PythonTestCasesPane({
                         : 'bg-red-950/60 border-red-800 text-red-300'
                   }`}
                 >
-                  <span className="text-xs font-bold font-mono">
-                    {totalCount === 0
-                      ? 'No test cases configured for this problem'
-                      : passedCount === totalCount
-                        ? '🎉 All Test Cases Passed!'
-                        : `${passedCount} of ${totalCount} Passed`}
-                  </span>
-                  <span className="text-[11px] font-semibold">
-                    {totalCount === 0
-                      ? 'Add Custom Case'
-                      : passedCount === totalCount
-                        ? (onDebugCase ? 'Ready to Dry-Run' : 'Solved!')
-                        : 'Check Failures'}
-                  </span>
+                  <div>
+                    <span className="text-xs font-bold font-mono block">
+                      {totalCount === 0
+                        ? 'No test cases configured for this problem'
+                        : passedCount === totalCount
+                          ? (sandboxResults.isSubmission
+                              ? `Accepted! ${passedCount}/${totalCount} Passed ✓`
+                              : `Sample Cases Passed (${passedCount}/${totalCount})`)
+                          : `${passedCount} of ${totalCount} Passed`}
+                    </span>
+                    {sandboxResults.isSubmission && sandboxResults.hiddenTotal > 0 && (
+                      <span className="text-[10px] opacity-90 font-mono">
+                        Hidden Edge Cases: {sandboxResults.hiddenPassed}/{sandboxResults.hiddenTotal}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {passedCount === totalCount && !sandboxResults.isSubmission && onSubmit && (
+                      <button
+                        type="button"
+                        onClick={onSubmit}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#238636] hover:bg-[#2ea043] text-white text-[11px] font-bold"
+                      >
+                        <Send size={11} />
+                        Submit{hiddenCount ? ` (+${hiddenCount} Hidden)` : ''}
+                      </button>
+                    )}
+                    {sandboxResults.isSubmission && passedCount === totalCount && (
+                      <span className="text-[11px] font-semibold text-[#3fb950]">
+                        Marked Solved!
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 {sandboxResults.results.map((r, i) => (
@@ -296,6 +317,7 @@ export default function PythonTestCasesPane({
                     <div className="flex items-center justify-between pb-1 border-b border-gray-800">
                       <div className="flex items-center gap-1.5 font-bold">
                         {r.passed ? <CheckCircle2 size={14} className="text-green-400" /> : <XCircle size={14} className="text-red-400" />}
+                        {r.isHidden && <Lock size={11} className="text-[#8b949e]" />}
                         <span className={r.passed ? 'text-green-300' : 'text-red-300'}>{r.label || `Case ${i + 1}`}</span>
                       </div>
                       <span
@@ -307,23 +329,31 @@ export default function PythonTestCasesPane({
                       </span>
                     </div>
 
-                    <div>
-                      <span className="text-[#8b949e] text-[10px] block">Input</span>
-                      <span className="text-gray-300 text-[11px] break-all">{JSON.stringify(r.input)}</span>
-                    </div>
+                    {(!r.isHidden || !r.passed) && (
+                      <>
+                        <div>
+                          <span className="text-[#8b949e] text-[10px] block">Input</span>
+                          <span className="text-gray-300 text-[11px] break-all">{JSON.stringify(r.input)}</span>
+                        </div>
 
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <span className="text-[#8b949e] text-[10px] block">Expected</span>
-                        <span className="text-green-400 text-[11px] break-all">{JSON.stringify(r.expected)}</span>
-                      </div>
-                      <div>
-                        <span className="text-[#8b949e] text-[10px] block">Your Output</span>
-                        <span className={r.passed ? 'text-green-400 text-[11px] break-all' : 'text-red-400 text-[11px] break-all'}>
-                          {JSON.stringify(r.actual)}
-                        </span>
-                      </div>
-                    </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <span className="text-[#8b949e] text-[10px] block">Expected</span>
+                            <span className="text-green-400 text-[11px] break-all">{JSON.stringify(r.expected)}</span>
+                          </div>
+                          <div>
+                            <span className="text-[#8b949e] text-[10px] block">Your Output</span>
+                            <span className={r.passed ? 'text-green-400 text-[11px] break-all' : 'text-red-400 text-[11px] break-all'}>
+                              {JSON.stringify(r.actual)}
+                            </span>
+                          </div>
+                        </div>
+                      </>
+                    )}
+
+                    {r.isHidden && r.passed && (
+                      <p className="text-[11px] text-[#3fb950]/80 font-sans">Hidden edge case verified cleanly.</p>
+                    )}
 
                     {r.stdout && (
                       <div className="pt-1 border-t border-gray-800">

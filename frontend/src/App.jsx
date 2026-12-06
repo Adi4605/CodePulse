@@ -75,6 +75,7 @@ export default function App() {
     maxSize: 520,
     collapseBelow: 130,
     direction: 1,
+    defaultMinimized: true,
   });
 
   useEffect(() => {
@@ -286,9 +287,12 @@ export default function App() {
               <span>{user ? `@${user.username}` : 'Sign In'}</span>
             </button>
 
-            <span className="hidden xl:inline-flex items-center gap-1.5 px-2 py-0.5 bg-[#238636]/15 border border-[#238636]/40 rounded-full text-[11px] text-[#3fb950] font-mono font-medium">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#3fb950] animate-pulse"></span>
-              Live
+            <span
+              className="hidden xl:inline-flex items-center gap-1.5 px-2 py-0.5 bg-[#238636]/15 border border-[#238636]/40 rounded-full text-[11px] text-[#3fb950] font-mono font-medium cursor-help"
+              title="Backend curriculum, auth sync, and SQL database sandbox connected (your private code never leaves your session except when compiling Java/C++)"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-[#3fb950]"></span>
+              API Online
             </span>
           </div>
         </header>

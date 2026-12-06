@@ -5,22 +5,22 @@ export function loadJudge0Config() {
   try {
     const localRaw = window.localStorage.getItem(JUDGE0_LOCAL_KEY);
     if (localRaw) {
-      return { provider: 'rapidapi', baseUrl: '', apiKey: '', remember: true, ...JSON.parse(localRaw) };
+      return { provider: 'godbolt', baseUrl: '', apiKey: '', remember: true, ...JSON.parse(localRaw) };
     }
     const sessRaw = window.sessionStorage.getItem(JUDGE0_SESSION_KEY);
     if (sessRaw) {
-      return { provider: 'rapidapi', baseUrl: '', apiKey: '', remember: false, ...JSON.parse(sessRaw) };
+      return { provider: 'godbolt', baseUrl: '', apiKey: '', remember: false, ...JSON.parse(sessRaw) };
     }
   } catch {
     // ignore storage errors
   }
-  return { provider: 'rapidapi', baseUrl: '', apiKey: '', remember: false };
+  return { provider: 'godbolt', baseUrl: '', apiKey: '', remember: false };
 }
 
 export function saveJudge0Config(cfg) {
   try {
     const payload = JSON.stringify({
-      provider: cfg.provider || 'rapidapi',
+      provider: cfg.provider || 'godbolt',
       baseUrl: cfg.baseUrl || '',
       apiKey: cfg.apiKey || '',
     });
@@ -37,7 +37,8 @@ export function saveJudge0Config(cfg) {
 }
 
 export function isJudge0Configured(cfg) {
-  if (!cfg) return false;
-  if (cfg.provider === 'custom') return Boolean(cfg.baseUrl?.trim());
-  return Boolean(cfg.apiKey && cfg.apiKey.trim().length >= 10);
+  const provider = cfg?.provider || 'godbolt';
+  if (provider === 'godbolt') return true;
+  if (provider === 'custom') return Boolean(cfg?.baseUrl?.trim());
+  return Boolean(cfg?.apiKey && cfg.apiKey.trim().length >= 10);
 }

@@ -500,8 +500,12 @@ def _ensure_initialized() -> None:
 
 
 def _enrich_problem(p: dict) -> dict:
+    from seed_data.hidden_cases import HIDDEN_TEST_CASES
+
     p_copy = dict(p)
     p_copy["topic"] = DAY_TOPICS.get(p.get("day_id"), p.get("pattern", "Topic"))
+    if "hidden_test_cases" not in p_copy:
+        p_copy["hidden_test_cases"] = HIDDEN_TEST_CASES.get(p_copy.get("id", ""), [])
     platform = p_copy.get("platform") or "leetcode"
     p_copy["platform"] = platform
     if not p_copy.get("platform_ref"):

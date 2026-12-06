@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import {
-  getDays, updateStatus, traceRun, runCode, runRemoteCode,
+  getDays, updateStatus, traceRun, runCode, runRemoteCode, traceRemoteCode,
   getSqlCurriculum, getSqlSchema, runSqlQuery, updateSqlStatus,
   recordReview, scheduleRevision, getDueReviews, getRetentionStats, getPatternAnchor, getQuizSprint,
   saveUserSolution, getUserSolution, saveUserNote, getUserNote,
@@ -10,7 +10,7 @@ import {
 import { generateSqlLevel3Blank } from '../utils/fadedCodeGenerator';
 import { extractApiError } from '../utils/errorMessage';
 import { executePythonBatchWithFallback, runPyodideTrace } from '../utils/pyodideRunner';
-import { runJsTsBatch } from '../utils/jsRunner';
+import { runJsTsBatch, runJsTsTrace } from '../utils/jsRunner';
 import {
   UNORDERED_PROBLEM_IDS,
   getDraftStorageKey,
@@ -653,9 +653,10 @@ const useAppStore = create((set, get) => ({
     if (pid) get().saveDraftCode(getDraftStorageKey(pid, lang), code);
   },
 
-  runTrace: async (problemId, testCaseIndex, customInput, customCode) => {
+  runTrace: async (problemId, testCaseIndex, customInput, customCode, language = null, judge0Config = null) => {
     const reqId = ++_traceReqSeq;
     const caseIdx = typeof testCaseIndex === 'number' ? testCaseIndex : 0;
+    const lang = normalizeLanguage(language || get().codeLanguage);
     set({ isTracing: true, traceResult: null, currentStep: 0, isPlaying: false, activeTraceCaseIdx: caseIdx });
     try {
       const prob =
@@ -665,7 +666,7 @@ const useAppStore = create((set, get) => ({
 
       const codeToRun = customCode !== null && customCode !== undefined ? customCode : prob?.solution_code;
       if (customCode !== null && customCode !== undefined && !String(customCode).trim()) {
-        throw new Error('Your code editor is empty. Write your Python solution before running Dry-Run.');
+        throw new Error('Your code editor is empty. Write your solution before running Dry-Run.');
       }
 
       const rawInput =
@@ -673,8 +674,25 @@ const useAppStore = create((set, get) => ({
           ? customInput
           : prob?.test_cases?.[caseIdx]?.input ?? prob?.test_cases?.[0]?.input;
 
+      const paramNames = prob ? inferProblemSchema(prob).params.map((p) => p.name) : null;
       let traceData;
-      if (prob?.function_name && codeToRun && rawInput != null) {
+      if (lang === 'javascript' || lang === 'typescript') {
+        traceData = await runJsTsTrace(codeToRun, lang, prob?.function_name, rawInput || {}, paramNames);
+      } else if (lang === 'java' || lang === 'cpp') {
+        const res = await traceRemoteCode(
+          {
+            code: codeToRun,
+            language: lang,
+            function_name: prob?.function_name || 'solution',
+            func_args: rawInput || {},
+            problem_id: problemId,
+            judge0_provider: judge0Config?.provider || 'godbolt',
+            judge0_base_url: judge0Config?.baseUrl || undefined,
+          },
+          judge0Config?.apiKey || ''
+        );
+        traceData = res.data;
+      } else if (prob?.function_name && codeToRun && rawInput != null) {
         try {
           traceData = await runPyodideTrace(codeToRun, prob.function_name, rawInput);
         } catch (pyErr) {
@@ -767,7 +785,7 @@ const useAppStore = create((set, get) => ({
             function_name: functionName,
             test_cases: testCases,
             problem_id: problemId,
-            judge0_provider: judge0Config?.provider || 'rapidapi',
+            judge0_provider: judge0Config?.provider || 'godbolt',
             judge0_base_url: judge0Config?.baseUrl || undefined,
           },
           judge0Config?.apiKey || ''
@@ -1039,9 +1057,10 @@ const useAppStore = create((set, get) => ({
     }
   },
 
-  savePassingSolution: async (problemId, code, type = 'python') => {
+  savePassingSolution: async (problemId, code, type = 'python', meta = null) => {
     if (!problemId || !code) return null;
     const langKey = String(type || 'python');
+    const cleanMeta = meta && typeof meta === 'object' ? meta : undefined;
     if (!get().user) {
       const nowIso = new Date().toISOString();
       const allLocal = safeReadJson(GUEST_SOLUTIONS_KEY, {});
@@ -1050,7 +1069,7 @@ const useAppStore = create((set, get) => ({
       if (existing.code && existing.type && !langsMap[existing.type]) {
         langsMap[existing.type] = { code: existing.code, type: existing.type, saved_at: existing.saved_at || nowIso };
       }
-      langsMap[langKey] = { problem_id: problemId, code, type: langKey, saved_at: nowIso };
+      langsMap[langKey] = { ...(cleanMeta || {}), problem_id: problemId, code, type: langKey, saved_at: nowIso };
       const rec = { problem_id: problemId, code, type: langKey, saved_at: nowIso, languages: langsMap };
       safeWriteJson(GUEST_SOLUTIONS_KEY, { ...allLocal, [problemId]: rec });
       set((state) => ({
@@ -1059,7 +1078,7 @@ const useAppStore = create((set, get) => ({
       return rec;
     }
     try {
-      const res = await saveUserSolution({ problem_id: problemId, code, type: langKey });
+      const res = await saveUserSolution({ problem_id: problemId, code, type: langKey, meta: cleanMeta });
       set((state) => ({
         userSavedSolutions: { ...state.userSavedSolutions, [problemId]: res.data },
       }));

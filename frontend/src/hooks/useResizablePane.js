@@ -29,12 +29,13 @@ export function useResizablePane({
   direction = 1, // 1 = widen on move right, -1 = widen on move left
   isPercent = false,
   containerRef = null,
+  defaultMinimized = false,
 }) {
   const [size, setSize] = useState(() => {
     const saved = parseFloat(safeGetStorage(storageKey, String(defaultSize)));
     return Number.isFinite(saved) ? Math.min(maxSize, Math.max(minSize, saved)) : defaultSize;
   });
-  const [isMinimized, setIsMinimized] = useState(false);
+  const [isMinimized, setIsMinimized] = useState(Boolean(defaultMinimized));
   const [isDragging, setIsDragging] = useState(false);
 
   const dragStateRef = useRef({

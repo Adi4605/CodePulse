@@ -1,7 +1,7 @@
 import { useState, useMemo, useCallback } from 'react';
 import {
   ChevronRight, ChevronDown, Plus, Search, Zap, Brain,
-  RotateCw, X, PanelLeftClose
+  RotateCw, X, PanelLeftClose, CheckCircle2
 } from 'lucide-react';
 import useAppStore from '../../stores/appStore';
 import { DIFFICULTY_TEXT_COLORS as DIFFICULTY_COLORS, STATUS_DOT_COLORS as STATUS_COLORS } from '../../utils/constants';
@@ -192,6 +192,7 @@ export default function Sidebar({ onMinimize, onItemSelect }) {
           {[
             { id: 'todo', label: 'Todo' },
             { id: 'review', label: 'Review' },
+            { id: 'mastered', label: 'Solved' },
           ].map((sf) => (
             <button
               key={sf.id}
@@ -426,7 +427,11 @@ export default function Sidebar({ onMinimize, onItemSelect }) {
                               }`}
                             >
                               <div className="flex items-center gap-1.5">
-                                <div className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${STATUS_COLORS[problem.status] || 'bg-[#484f58]'}`} />
+                                {problem.status === 'mastered' ? (
+                                  <CheckCircle2 size={13} className="text-[#3fb950] flex-shrink-0" title="Solved" />
+                                ) : (
+                                  <div className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${STATUS_COLORS[problem.status] || 'bg-[#484f58]'}`} />
+                                )}
                                 <span className={`text-[9px] px-1 py-0.2 rounded font-bold font-mono uppercase ${pMeta.badgeClass}`}>
                                   {pMeta.short}
                                 </span>

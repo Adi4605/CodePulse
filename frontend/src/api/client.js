@@ -79,6 +79,8 @@ export const traceRun = (data) => api.post('/trace', data);
 export const runCode = (data) => api.post('/run-code', data);
 export const runRemoteCode = (data, judge0ApiKey = '') =>
   api.post('/run-remote', data, judge0ApiKey ? { headers: { 'X-Judge0-Api-Key': judge0ApiKey } } : undefined);
+export const traceRemoteCode = (data, judge0ApiKey = '') =>
+  api.post('/trace-remote', data, judge0ApiKey ? { headers: { 'X-Judge0-Api-Key': judge0ApiKey } } : undefined);
 export const testJudge0Key = (judge0Provider, judge0BaseUrl = '', judge0ApiKey = '') =>
   api.post(
     '/judge0/test-key',

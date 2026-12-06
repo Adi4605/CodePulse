@@ -78,12 +78,43 @@ export function runJsTsBatch(
     worker.postMessage({
       id,
       payload: {
+        mode: 'batch',
         code,
         language,
         function_name: functionName,
         test_cases: testCases,
         param_names: paramNames,
         ignore_order: ignoreOrder,
+      },
+    });
+  });
+}
+
+export function runJsTsTrace(code, language, functionName, funcArgs, paramNames = null) {
+  return new Promise((resolve, reject) => {
+    let worker;
+    try {
+      worker = getWorker();
+    } catch (err) {
+      reject(new Error(err?.message || 'Web Workers are unavailable in this environment.'));
+      return;
+    }
+
+    const id = ++reqSeq;
+    const timer = setTimeout(() => {
+      teardownWorker('Dry-Run timed out after 5 seconds (possible infinite loop).', id);
+    }, EXEC_TIMEOUT_MS);
+
+    pending.set(id, { resolve, reject, timer });
+    worker.postMessage({
+      id,
+      payload: {
+        mode: 'trace',
+        code,
+        language,
+        function_name: functionName,
+        func_args: funcArgs || {},
+        param_names: paramNames,
       },
     });
   });

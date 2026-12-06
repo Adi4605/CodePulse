@@ -37,12 +37,13 @@ test('generateSqlLevel1Faded blanks top-level clauses while preserving nested OV
   assert.ok(faded.includes('ORDER BY ______ /* Sort */'));
 });
 
-test('generateSqlLevel3Blank strips marathon header comments cleanly', () => {
-  const starter = "-- Practice Functions: COUNT()\n-- Expected Columns: a, b\n-- Write your SQL here\nSELECT\nFROM t;\n";
+test('generateSqlLevel3Blank returns a clean blank SQL canvas without leaking query clauses', () => {
+  const starter = "SELECT\nFROM products p\nJOIN product_specs ps ON p.id = ps.product_id\nORDER BY price DESC;\n";
   const cleaned = generateSqlLevel3Blank(starter);
-  assert.ok(!cleaned.includes('Practice Functions:'));
-  assert.ok(!cleaned.includes('Expected Columns:'));
-  assert.ok(cleaned.includes('SELECT\nFROM t;'));
+  assert.equal(cleaned, '-- Write your SQL query below\n');
+  assert.ok(!cleaned.includes('JOIN'));
+  assert.ok(!cleaned.includes('FROM'));
+  assert.ok(!cleaned.includes('ORDER BY'));
 });
 
 test('peekNextSqlClause skips standalone SELECT header and finds first unwritten column', () => {

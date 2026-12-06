@@ -9,7 +9,7 @@ import { EditorView } from '@codemirror/view';
 import { oneDark } from '@codemirror/theme-one-dark';
 import {
   Play, Zap, CheckCircle2, Loader2, FileCode, Lightbulb,
-  Bookmark, ArrowRight, PanelRightOpen, PanelLeftOpen, RotateCcw, Maximize2, Minimize2, Settings
+  Bookmark, ArrowRight, PanelRightOpen, PanelLeftOpen, RotateCcw, Maximize2, Minimize2, Settings, Send
 } from 'lucide-react';
 import {
   generateLevel1Faded,
@@ -45,6 +45,7 @@ export default function SandboxTab({ onScroll }) {
   const runTrace = useAppStore((s) => s.runTrace);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const savePassingSolution = useAppStore((s) => s.savePassingSolution);
+  const updateProblemStatus = useAppStore((s) => s.updateProblemStatus);
   const fetchUserSolution = useAppStore((s) => s.fetchUserSolution);
   const userSavedSolutions = useAppStore((s) => s.userSavedSolutions);
   const addCustomCaseForProblem = useAppStore((s) => s.addCustomCaseForProblem);
@@ -77,6 +78,7 @@ export default function SandboxTab({ onScroll }) {
   const [activeHint, setActiveHint] = useState(null);
   const [peekCount, setPeekCount] = useState(0);
   const [savedSuccessMsg, setSavedSuccessMsg] = useState(false);
+  const [lastRunSummary, setLastRunSummary] = useState(null);
   const [judge0Config, setJudge0Config] = useState(() => loadJudge0Config());
   const [isRunnerModalOpen, setIsRunnerModalOpen] = useState(false);
 
@@ -110,6 +112,7 @@ export default function SandboxTab({ onScroll }) {
     maxSize: 680,
     collapseBelow: 140,
     direction: -1,
+    defaultMinimized: true,
   });
 
   useEffect(() => {
@@ -148,6 +151,7 @@ export default function SandboxTab({ onScroll }) {
     setActiveHint(null);
     setPeekCount(0);
     setSavedSuccessMsg(false);
+    setLastRunSummary(null);
     setCodeLanguage(nextLang);
     const nextDraftKey = getDraftStorageKey(selectedProblem?.id, nextLang);
     const hasNextDraft = Boolean(
@@ -250,10 +254,10 @@ export default function SandboxTab({ onScroll }) {
     setActiveHint(null);
   };
 
-  const handleRunAll = useCallback(async () => {
+  const runCasesBatch = useCallback(async ({ includeHidden = false } = {}) => {
     if (!selectedProblem) return;
     if (langMeta.execution === 'judge0' && !isJudge0Configured(judge0Config)) {
-      notify(`Connect a Judge0 API key or server URL to compile & grade ${langMeta.label} tests.`, 'info', 3800);
+      notify(`Configure a Cloud Runner endpoint to compile & grade ${langMeta.label} tests.`, 'info', 3800);
       setIsRunnerModalOpen(true);
       return;
     }
@@ -263,15 +267,26 @@ export default function SandboxTab({ onScroll }) {
     const wasAuthed = Boolean(useAppStore.getState().user);
     setIsRightPaneMinimized(false);
     setActiveSideTab('results');
-    const casesToRun = testCases.map((tc) => ({
+    const visibleCases = testCases.map((tc) => ({
       input: tc.input,
       expected: tc.expected,
       label: tc.label,
+      isHidden: false,
     }));
+    const hiddenCases = includeHidden
+      ? (selectedProblem.hidden_test_cases || []).map((tc, hIdx) => ({
+          input: tc.input,
+          expected: tc.expected,
+          label: tc.label || `Hidden #${hIdx + 1}`,
+          isHidden: true,
+        }))
+      : [];
+    const allToRun = [...visibleCases, ...hiddenCases];
+
     const resData = await runSandbox(
       runCodeText,
       selectedProblem.function_name,
-      casesToRun,
+      allToRun.map(({ input, expected, label }) => ({ input, expected, label })),
       targetProbId,
       runLang,
       judge0Config
@@ -284,14 +299,61 @@ export default function SandboxTab({ onScroll }) {
     ) {
       return;
     }
-    const results = resData?.results;
-    if (results && results.length > 0 && results.every((r) => r.passed)) {
-      await savePassingSolution(targetProbId, runCodeText, runLang);
-      setSavedSuccessMsg(true);
-      fireConfettiBurst();
-      setTimeout(() => setSavedSuccessMsg(false), 5000);
+    const rawResults = resData?.results;
+    if (rawResults && rawResults.length > 0) {
+      const tagged = rawResults.map((r, i) => ({
+        ...r,
+        isHidden: Boolean(allToRun[i]?.isHidden),
+      }));
+      const allPass = tagged.every((r) => r.passed);
+      const passedNum = tagged.filter((r) => r.passed).length;
+      const hiddenTotal = hiddenCases.length;
+      const hiddenPassed = tagged.filter((r) => r.isHidden && r.passed).length;
+
+      useAppStore.setState({
+        sandboxResults: {
+          ...resData,
+          results: tagged,
+          isSubmission: includeHidden,
+          hiddenTotal,
+          hiddenPassed,
+        },
+      });
+
+      setLastRunSummary({
+        passed: allPass,
+        isSubmission: includeHidden,
+        passedCount: passedNum,
+        totalCount: tagged.length,
+        hiddenTotal,
+        hiddenPassed,
+      });
+
+      if (allPass) {
+        await savePassingSolution(targetProbId, runCodeText, runLang, {
+          submitted: includeHidden,
+          cases_passed: passedNum,
+          total_cases: tagged.length,
+          hidden_passed: hiddenPassed,
+          hidden_total: hiddenTotal,
+        });
+        if (includeHidden) {
+          await updateProblemStatus(targetProbId, 'mastered');
+          notify(
+            `Accepted! All ${tagged.length} cases passed${hiddenTotal ? ` (incl. ${hiddenTotal} hidden)` : ''} — Marked Solved!`,
+            'success',
+            3200
+          );
+        }
+        setSavedSuccessMsg(true);
+        fireConfettiBurst();
+        setTimeout(() => setSavedSuccessMsg(false), 5000);
+      }
     }
-  }, [code, codeLanguage, judge0Config, langMeta.execution, langMeta.label, notify, runSandbox, savePassingSolution, selectedProblem, setIsRightPaneMinimized, testCases]);
+  }, [code, codeLanguage, judge0Config, langMeta.execution, langMeta.label, notify, runSandbox, savePassingSolution, selectedProblem, setIsRightPaneMinimized, testCases, updateProblemStatus]);
+
+  const handleRunAll = useCallback(() => runCasesBatch({ includeHidden: false }), [runCasesBatch]);
+  const handleSubmit = useCallback(() => runCasesBatch({ includeHidden: true }), [runCasesBatch]);
 
   const handleRunSingleCase = useCallback(async (caseIdx = selectedCaseIdx) => {
     if (!selectedProblem) return;
@@ -330,18 +392,14 @@ export default function SandboxTab({ onScroll }) {
 
   const handleDryRunCase = useCallback(async (caseIdx = selectedCaseIdx) => {
     if (!selectedProblem) return;
-    if (codeLanguage !== 'python') {
-      notify('Step-by-step variable tracing runs on Python 3.12 code. Switch to Python to Dry-Run.', 'info', 3200);
-      return;
-    }
     setSandboxCode(code);
     const chosen = testCases[caseIdx] || testCases[0];
     if (chosen) {
       setSelectedCaseIdx(caseIdx);
     }
-    await runTrace(selectedProblem.id, caseIdx, chosen?.input, code);
+    await runTrace(selectedProblem.id, caseIdx, chosen?.input, code, codeLanguage, judge0Config);
     setActiveTab('dryrun');
-  }, [code, codeLanguage, notify, runTrace, selectedCaseIdx, selectedProblem, setActiveTab, setSandboxCode, testCases]);
+  }, [code, codeLanguage, judge0Config, runTrace, selectedCaseIdx, selectedProblem, setActiveTab, setSandboxCode, testCases]);
 
   const handleDryRunMyCode = useCallback(() => {
     handleDryRunCase(selectedCaseIdx);
@@ -359,6 +417,7 @@ export default function SandboxTab({ onScroll }) {
         setActiveHint(null);
         setPeekCount(0);
         setSavedSuccessMsg(false);
+        setLastRunSummary(null);
         resetDraftCode(selectedProblem.id, starter, codeLanguage);
         notify(`${langMeta.shortLabel} draft reset cleanly.`, 'info', 2000);
       },
@@ -501,7 +560,7 @@ export default function SandboxTab({ onScroll }) {
             <button
               type="button"
               onClick={() => setIsRunnerModalOpen(true)}
-              title="Configure Judge0 API key / server URL for Java & C++"
+              title="Configure cloud compiler provider for Java & C++"
               className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
                 isJudge0Configured(judge0Config)
                   ? 'bg-[#238636]/15 text-[#3fb950] border-[#238636]/40 hover:bg-[#238636]/25'
@@ -509,13 +568,35 @@ export default function SandboxTab({ onScroll }) {
               }`}
             >
               <Settings size={11} />
-              <span>{isJudge0Configured(judge0Config) ? 'Judge0 Ready' : 'Setup Runner'}</span>
+              <span>{(judge0Config?.provider || 'godbolt') === 'godbolt' ? 'Free Cloud Ready' : isJudge0Configured(judge0Config) ? 'Judge0 Ready' : 'Setup Runner'}</span>
             </button>
           )}
           <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-[#0d1117] text-[#8b949e] border border-[#30363d] hidden sm:inline">
             {selectedProblem.function_name}()
           </span>
-          {savedSuccessMsg && (
+          {lastRunSummary && (
+            <button
+              type="button"
+              onClick={() => {
+                setIsRightPaneMinimized(false);
+                setActiveSideTab('results');
+              }}
+              className={`px-2.5 py-0.5 rounded text-[11px] font-semibold flex items-center gap-1 border transition-colors ${
+                lastRunSummary.passed
+                  ? 'bg-[#238636]/20 text-[#3fb950] border-[#238636]/40 hover:bg-[#238636]/30'
+                  : 'bg-[#da3633]/15 text-[#f85149] border-[#da3633]/40 hover:bg-[#da3633]/25'
+              }`}
+              title="Open detailed test results"
+            >
+              <CheckCircle2 size={12} />
+              {lastRunSummary.passed
+                ? (lastRunSummary.isSubmission
+                    ? `Accepted ${lastRunSummary.passedCount}/${lastRunSummary.totalCount} • Solved ✓`
+                    : `Passed ${lastRunSummary.passedCount}/${lastRunSummary.totalCount} Sample Cases`)
+                : `${lastRunSummary.passedCount}/${lastRunSummary.totalCount} Passed`}
+            </button>
+          )}
+          {savedSuccessMsg && !lastRunSummary && (
             <span className="px-2.5 py-0.5 bg-[#238636]/20 text-[#3fb950] border border-[#238636]/40 rounded text-[11px] font-semibold flex items-center gap-1 animate-pop">
               <CheckCircle2 size={12} className="text-[#3fb950]" />
               Saved to Vault!
@@ -586,11 +667,22 @@ export default function SandboxTab({ onScroll }) {
             type="button"
             onClick={handleRunAll}
             disabled={isRunning}
-            className="gh-btn-primary flex items-center gap-1.5 px-4 py-1.5 rounded-md text-xs font-bold shadow-xs"
-            title="Execute against all test cases (Ctrl+Enter)"
+            className="gh-btn-secondary flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold text-[#e6edf3] shadow-xs"
+            title="Run visible sample test cases (Ctrl+Enter)"
           >
-            {isRunning ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} className="fill-white" />}
+            {isRunning ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} className="text-[#3fb950] fill-[#3fb950]" />}
             Run Tests
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSubmit}
+            disabled={isRunning}
+            className="gh-btn-primary flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-bold shadow-xs"
+            title={`Run visible + ${selectedProblem.hidden_test_cases?.length || 0} hidden edge cases, save to Vault & mark Solved`}
+          >
+            {isRunning ? <Loader2 size={13} className="animate-spin" /> : <Send size={12} />}
+            Submit
           </button>
         </div>
       </div>
@@ -812,6 +904,7 @@ export default function SandboxTab({ onScroll }) {
               extensions={cmExtensions}
               theme={oneDark}
               height="100%"
+              className="h-full"
               basicSetup={{
                 lineNumbers: true,
                 autocompletion: true,
@@ -850,6 +943,8 @@ export default function SandboxTab({ onScroll }) {
               selectedCaseIdx={selectedCaseIdx}
               setSelectedCaseIdx={setSelectedCaseIdx}
               onRunAll={handleRunAll}
+              onSubmit={handleSubmit}
+              hiddenCount={selectedProblem.hidden_test_cases?.length || 0}
               onRunSingleCase={handleRunSingleCase}
               isRunning={isRunning}
               sandboxResults={sandboxResults}

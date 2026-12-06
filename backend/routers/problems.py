@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 
 import database as db
 from auth import get_optional_user, get_required_user
-from judge0_client import run_judge0_batch, test_judge0_connection
+from judge0_client import run_judge0_batch, test_judge0_connection, trace_remote_code
 from leetcode_fetcher import fetch_leetcode_question
 from models import (
     AddProblemRequest,
@@ -14,6 +14,7 @@ from models import (
     LeetCodeFetchRequest,
     PlatformFetchRequest,
     RemoteRunCodeRequest,
+    RemoteTraceRequest,
     RunCodeRequest,
     StatusUpdate,
     TraceRequest,
@@ -284,6 +285,34 @@ def run_remote_code(
             custom_base_url=req.judge0_base_url,
             schema_cases=schema_cases,
             problem_id=req.problem_id,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/trace-remote", dependencies=[Depends(rate_limit("remote_trace", 30, 60))])
+def trace_remote_endpoint(
+    req: RemoteTraceRequest,
+    x_judge0_api_key: str | None = Header(default=None),
+    user: dict | None = Depends(get_optional_user),
+):
+    schema_cases = None
+    if req.problem_id:
+        prob = db.get_problem(req.problem_id, user_id=_uid(user))
+        if prob and prob.get("test_cases"):
+            schema_cases = prob["test_cases"]
+    try:
+        return trace_remote_code(
+            code=req.code,
+            language=req.language,
+            function_name=req.function_name,
+            func_args=req.func_args,
+            test_cases=schema_cases,
+            provider=req.judge0_provider,
+            api_key=x_judge0_api_key,
+            custom_base_url=req.judge0_base_url,
         )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))

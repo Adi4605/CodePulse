@@ -345,10 +345,254 @@ function executeBatch({
   return { results };
 }
 
+function instrumentJsForTrace(jsSource, fnName, paramNames) {
+  const lines = String(jsSource || '').split('\n');
+  const escapedFn = fnName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const fnDeclRe = new RegExp(
+    `(?:function\\s+${escapedFn}\\s*\\(|\\b${escapedFn}\\s*\\([^)]*\\)\\s*\\{|\\b(?:const|let|var)\\s+${escapedFn}\\s*=)`
+  );
+  const ctrlRe = /^\s*(if|else\s+if|else|for|while|switch|try|catch|do)\b/;
+  const declRe = /^\s*(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/;
+  const forDeclRe = /\bfor\s*\(\s*(?:let|var|const)\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/;
+
+  let inFn = false;
+  let fnDepth = 0;
+  let vars = (paramNames || []).map((p) => ({ name: p, depth: 1 }));
+  let prevTrim = '';
+  const out = [];
+
+  const activeVarList = (maxD) => {
+    const uniq = [];
+    for (const item of vars) {
+      if (item.depth <= maxD && !uniq.includes(item.name)) uniq.push(item.name);
+    }
+    return uniq.slice(0, 12);
+  };
+
+  const makeSnapStmt = (lineNo, codeText, names) => {
+    const kvParts = names.map((n) => `try{__o[${JSON.stringify(n)}]=${n}}catch(_){}`).join(';');
+    return `__cpSnap(${lineNo},${JSON.stringify(codeText.trim().slice(0, 120))},(()=>{const __o={};${kvParts};return __o;})());`;
+  };
+
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const lineNo = idx + 1;
+    const rawLine = lines[idx];
+    const trimmed = rawLine.trim();
+
+    if (!inFn && fnDeclRe.test(trimmed)) {
+      const openB = (rawLine.match(/\{/g) || []).length;
+      const closeB = (rawLine.match(/\}/g) || []).length;
+      out.push(rawLine);
+      if (openB > closeB) {
+        inFn = true;
+        fnDepth = openB - closeB;
+        out.push(makeSnapStmt(lineNo, trimmed, activeVarList(fnDepth)));
+      }
+      if (trimmed) prevTrim = trimmed;
+      continue;
+    }
+
+    if (inFn) {
+      const openB = (rawLine.match(/\{/g) || []).length;
+      const closeB = (rawLine.match(/\}/g) || []).length;
+      const nextDepth = fnDepth + openB - closeB;
+      const bracelessParent = ctrlRe.test(prevTrim) && !prevTrim.endsWith('{') && !prevTrim.endsWith(';');
+      const skip =
+        !trimmed ||
+        trimmed.startsWith('//') ||
+        trimmed.startsWith('/*') ||
+        trimmed.startsWith('*') ||
+        bracelessParent;
+
+      if (nextDepth < fnDepth) {
+        vars = vars.filter((v) => v.depth <= nextDepth);
+      }
+
+      const forM = forDeclRe.exec(trimmed);
+      if (forM && nextDepth >= 1 && !vars.some((v) => v.name === forM[1])) {
+        vars.push({ name: forM[1], depth: nextDepth });
+      }
+      const declM = declRe.exec(trimmed);
+      if (declM && nextDepth >= 1 && !vars.some((v) => v.name === declM[1]) && declM[1] !== fnName) {
+        vars.push({ name: declM[1], depth: nextDepth });
+      }
+
+      if (!skip && fnDepth >= 1 && nextDepth >= 1) {
+        if (trimmed.startsWith('return ') || trimmed === 'return;' || trimmed === 'return') {
+          out.push(makeSnapStmt(lineNo, trimmed, activeVarList(fnDepth)));
+          out.push(rawLine);
+        } else if (trimmed.endsWith(';') && !ctrlRe.test(trimmed)) {
+          out.push(rawLine);
+          out.push(makeSnapStmt(lineNo, trimmed, activeVarList(nextDepth)));
+        } else if (trimmed.endsWith('{') && /^(for|while)\s*\(/.test(trimmed)) {
+          out.push(rawLine);
+          out.push(makeSnapStmt(lineNo, trimmed, activeVarList(nextDepth)));
+        } else {
+          out.push(rawLine);
+        }
+      } else {
+        out.push(rawLine);
+      }
+
+      fnDepth = nextDepth;
+      if (fnDepth <= 0) inFn = false;
+    } else {
+      out.push(rawLine);
+    }
+    if (trimmed) prevTrim = trimmed;
+  }
+
+  return out.join('\n');
+}
+
+function executeTrace({
+  code,
+  language,
+  function_name: fnName,
+  func_args: funcArgs = {},
+  param_names: paramNames = null,
+}) {
+  if (!IDENT_RE.test(String(fnName || ''))) {
+    return { steps: [], final_output: null, stdout: '', error: `Invalid function name '${fnName}'.` };
+  }
+
+  let jsSource;
+  try {
+    jsSource = transpileSource(code, language);
+  } catch (err) {
+    return {
+      steps: [],
+      final_output: null,
+      stdout: '',
+      error: `${language === 'typescript' ? 'TypeScript Compile Error' : 'Syntax Error'}:\n${err?.message || String(err)}`,
+    };
+  }
+
+  const argKeys = Array.isArray(paramNames) && paramNames.length > 0 ? paramNames : Object.keys(funcArgs || {});
+  const args = resolveArgList(funcArgs, argKeys);
+  const instrumented = instrumentJsForTrace(jsSource, fnName, argKeys);
+
+  const compileRunner = (srcText) =>
+    new Function(
+      'console',
+      'ListNode',
+      'TreeNode',
+      'GraphNode',
+      'fetch',
+      'XMLHttpRequest',
+      'WebSocket',
+      'importScripts',
+      'postMessage',
+      'self',
+      'globalThis',
+      '__cpArgs',
+      '__cpSnap',
+      `"use strict";\nconst indexedDB = undefined;\nconst caches = undefined;\nconst module = { exports: {} };\nconst exports = module.exports;\n${srcText}\n` +
+        `let __cpTarget = typeof ${fnName} === 'function' ? ${fnName} : null;\n` +
+        `if (!__cpTarget && typeof Solution === 'function') {\n` +
+        `  const __cpInst = new Solution();\n` +
+        `  if (typeof __cpInst['${fnName}'] === 'function') __cpTarget = __cpInst['${fnName}'].bind(__cpInst);\n` +
+        `}\n` +
+        `if (!__cpTarget) throw new Error("Function '${fnName}' not found in your code.");\n` +
+        `return __cpTarget(...__cpArgs);`
+    );
+
+  let runnerFactory;
+  let usedFallback = false;
+  try {
+    runnerFactory = compileRunner(instrumented);
+  } catch {
+    usedFallback = true;
+    try {
+      runnerFactory = compileRunner(jsSource);
+    } catch (syntaxErr) {
+      return {
+        steps: [],
+        final_output: null,
+        stdout: '',
+        error: `Syntax Error:\n${syntaxErr?.message || String(syntaxErr)}`,
+      };
+    }
+  }
+
+  const steps = [
+    {
+      step_number: 1,
+      line_number: 1,
+      code_line: `${fnName}(${argKeys.join(', ')})`,
+      variables: deepClone(funcArgs || {}),
+      step_explanation: `Call \`${fnName}\` with initial arguments.`,
+      event: 'call',
+    },
+  ];
+  const cpSnap = (lineNo, codeText, varsObj) => {
+    if (steps.length >= 350) return;
+    steps.push({
+      step_number: steps.length + 1,
+      line_number: lineNo,
+      code_line: codeText,
+      variables: normalizeOutput(varsObj || {}),
+      step_explanation: `Executed line ${lineNo}: \`${codeText}\``,
+      event: 'line',
+    });
+  };
+
+  const logs = [];
+  const safeConsole = {
+    log: (...items) => logs.push(items.map(formatPrintable).join(' ')),
+    info: (...items) => logs.push(items.map(formatPrintable).join(' ')),
+    warn: (...items) => logs.push(items.map(formatPrintable).join(' ')),
+    error: (...items) => logs.push(items.map(formatPrintable).join(' ')),
+  };
+
+  let finalOutput = null;
+  let errStr = null;
+  try {
+    const rawOut = runnerFactory(
+      safeConsole,
+      ListNode,
+      TreeNode,
+      GraphNode,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      args,
+      cpSnap
+    );
+    if (rawOut && typeof rawOut.then === 'function') {
+      throw new Error('Async functions/Promises are not supported in synchronous DSA Dry-Run.');
+    }
+    finalOutput = normalizeOutput(rawOut);
+    const lastVars = steps[steps.length - 1]?.variables || {};
+    steps.push({
+      step_number: steps.length + 1,
+      line_number: steps[steps.length - 1]?.line_number || 1,
+      code_line: `return ${JSON.stringify(finalOutput)}`,
+      variables: { ...lastVars, __return__: finalOutput },
+      step_explanation: usedFallback
+        ? `Finished \`${fnName}\` -> returned ${JSON.stringify(finalOutput)}`
+        : `\`${fnName}\` returned ${JSON.stringify(finalOutput)}`,
+      event: 'return',
+    });
+  } catch (execErr) {
+    errStr = `${execErr?.name || 'Error'}: ${execErr?.message || String(execErr)}`;
+  }
+
+  let stdout = logs.join('\n');
+  if (stdout.length > MAX_STDOUT_CHARS) {
+    stdout = `${stdout.slice(0, MAX_STDOUT_CHARS)}\n... [stdout truncated at 32KB]`;
+  }
+  return { steps, final_output: finalOutput, stdout, error: errStr };
+}
+
 self.onmessage = (event) => {
   const { id, payload } = event.data || {};
   try {
-    const data = executeBatch(payload || {});
+    const data = payload?.mode === 'trace' ? executeTrace(payload || {}) : executeBatch(payload || {});
     self.postMessage({ id, ok: true, data });
   } catch (err) {
     self.postMessage({

@@ -27,7 +27,7 @@ import {
   BookOpen, Table2, Code2, Play, Loader2, CheckCircle2, XCircle,
   Eye, EyeOff, Lock, Unlock, HelpCircle, Database, Sparkles,
   AlertTriangle, Lightbulb, Terminal, ArrowRight, Brain,
-  ChevronUp, ChevronDown, Anchor, PanelLeftOpen, RotateCcw, Maximize2, Minimize2
+  ChevronUp, ChevronDown, Anchor, PanelLeftOpen, RotateCcw, Maximize2, Minimize2, Send
 } from 'lucide-react';
 
 const SQL_MISMATCH_MESSAGES = {
@@ -99,9 +99,7 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
   const [mobileSqlPane, setMobileSqlPane] = useState('editor'); // 'question' | 'editor'
   const [activeSqlHint, setActiveSqlHint] = useState(null);
   const [savedSuccessMsg, setSavedSuccessMsg] = useState(false);
-  const [isHeaderCompact, setIsHeaderCompact] = useState(
-    () => typeof window !== 'undefined' && (window.innerWidth < 768 || window.innerHeight < 760)
-  );
+  const [isHeaderCompact, setIsHeaderCompact] = useState(true);
   const transitionLockUntilRef = useRef(0);
   const sqlSplitRef = useRef(null);
   const sqlEditorViewRef = useRef(null);
@@ -172,12 +170,13 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
     resetSize: resetSqlSplitPct,
   } = useResizablePane({
     storageKey: 'cp_sqleditor_pct',
-    defaultSize: 42,
+    defaultSize: 54,
     minSize: 18,
     maxSize: 82,
     collapseBelow: 86,
     isPercent: true,
     containerRef: sqlSplitRef,
+    defaultMinimized: true,
   });
 
   useEffect(() => {
@@ -218,7 +217,7 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
   const savedSqlSolution = userSavedSolutions[selectedSqlQuestion.id];
   const guide = selectedSqlQuestion.study_guide;
 
-  const handleRun = useCallback(async () => {
+  const runSqlWithMode = useCallback(async ({ isSubmit = false } = {}) => {
     if (!selectedSqlQuestion?.id) return;
     const targetQid = selectedSqlQuestion.id;
     const runSqlText = sqlQueryCode;
@@ -230,12 +229,19 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
       return;
     }
     if (results?.passed) {
-      await savePassingSolution(targetQid, runSqlText, 'sql');
+      await savePassingSolution(targetQid, runSqlText, 'sql', { submitted: isSubmit });
+      if (isSubmit) {
+        await updateSqlQuestionStatus(targetQid, 'mastered');
+        notify('Accepted! SQL challenge marked Solved & saved to Vault.', 'success', 3200);
+      }
       setSavedSuccessMsg(true);
       fireConfettiBurst();
       setTimeout(() => setSavedSuccessMsg(false), 5000);
     }
-  }, [executeSqlQuery, savePassingSolution, selectedSqlQuestion.id, setIsSqlResultsMinimized, sqlQueryCode]);
+  }, [executeSqlQuery, notify, savePassingSolution, selectedSqlQuestion.id, setIsSqlResultsMinimized, sqlQueryCode, updateSqlQuestionStatus]);
+
+  const handleRun = useCallback(() => runSqlWithMode({ isSubmit: false }), [runSqlWithMode]);
+  const handleSubmitSql = useCallback(() => runSqlWithMode({ isSubmit: true }), [runSqlWithMode]);
 
   // Shortcut: Ctrl+Enter / Cmd+Enter runs SQL query when in SQL sandbox
   useEffect(() => {
@@ -347,6 +353,12 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
                     }`}>
                       {selectedSqlQuestion.difficulty}
                     </span>
+                    {selectedSqlQuestion.status === 'mastered' && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-[#238636]/20 text-[#3fb950] border border-[#238636]/40">
+                        <CheckCircle2 size={11} />
+                        Solved
+                      </span>
+                    )}
                   </div>
 
                   <div className="mt-1.5 flex items-center gap-2 flex-wrap">
@@ -472,9 +484,15 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
                 }`}>
                   {selectedSqlQuestion.difficulty}
                 </span>
+                {selectedSqlQuestion.status === 'mastered' && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#238636]/20 text-[#3fb950] border border-[#238636]/40 shrink-0">
+                    <CheckCircle2 size={10} />
+                    Solved
+                  </span>
+                )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0 max-w-full">
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0 max-w-full">
                 <div role="tablist" aria-label="SQL workspace compact tabs" className="flex items-center bg-[#0d1117] border border-[#30363d] rounded-md p-0.5 overflow-x-auto no-scrollbar max-w-full">
                   {TABS.map(({ id, shortLabel, icon: Icon }) => (
                     <button
@@ -494,6 +512,8 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
                     </button>
                   ))}
                 </div>
+
+                <ScheduleRevisionDropdown problem={selectedSqlQuestion} type="sql" compact />
 
                 <button
                   type="button"
@@ -953,11 +973,22 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
               type="button"
               onClick={handleRun}
               disabled={isSqlRunning}
-              className="flex items-center gap-1.5 px-4 py-1.5 bg-[#238636] hover:bg-[#2ea043] disabled:opacity-50 rounded-lg text-xs font-bold text-white transition-colors shadow-sm"
-              title="Execute query (Ctrl+Enter)"
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-[#21262d] hover:bg-[#30363d] border border-[#30363d] disabled:opacity-50 rounded-lg text-xs font-semibold text-white transition-colors shadow-xs"
+              title="Run query & compare output (Ctrl+Enter)"
             >
-              {isSqlRunning ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}
+              {isSqlRunning ? <Loader2 size={13} className="animate-spin text-[#3fb950]" /> : <Play size={13} className="text-[#3fb950] fill-[#3fb950]" />}
               Run Query
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSubmitSql}
+              disabled={isSqlRunning}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 bg-[#238636] hover:bg-[#2ea043] disabled:opacity-50 rounded-lg text-xs font-bold text-white transition-colors shadow-sm"
+              title="Submit SQL query, mark Solved & save to SQL Vault"
+            >
+              {isSqlRunning ? <Loader2 size={13} className="animate-spin" /> : <Send size={12} />}
+              Submit
             </button>
           </div>
         </div>
@@ -1122,8 +1153,8 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
           {/* Right Split View: Resizable SQL Editor (Top) & Result Tables (Bottom) */}
           <div ref={sqlSplitRef} className={`${mobileSqlPane === 'editor' ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 flex-col overflow-hidden`}>
             <div
-              style={{ height: isSqlResultsMinimized ? 'calc(100% - 34px)' : `${sqlEditorPercent}%` }}
-              className={`min-h-[120px] overflow-hidden shrink-0 ${
+              style={{ height: isSqlResultsMinimized ? 'calc(100% - 42px)' : `${sqlEditorPercent}%` }}
+              className={`min-h-[160px] overflow-hidden shrink-0 ${
                 isDraggingSqlSplit ? '' : 'transition-[height] duration-200 ease-out'
               }`}
             >
@@ -1136,6 +1167,7 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
                 extensions={sqlCmExtensions}
                 theme={oneDark}
                 height="100%"
+                className="h-full"
                 basicSetup={{
                   lineNumbers: true,
                   autocompletion: true,

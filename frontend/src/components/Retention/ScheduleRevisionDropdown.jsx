@@ -11,7 +11,7 @@ const INTERVAL_OPTIONS = [
   { days: 14, label: '2 Weeks', title: 'In 2 Weeks (Day 14)', suffix: '+14d' },
 ];
 
-export default function ScheduleRevisionDropdown({ problem, type = 'python', buttonClassName = '' }) {
+export default function ScheduleRevisionDropdown({ problem, type = 'python', buttonClassName = '', compact = false }) {
   const scheduleCustomRevision = useAppStore((s) => s.scheduleCustomRevision);
   const startRevisionWorkout = useAppStore((s) => s.startRevisionWorkout);
   const [scheduledMsg, setScheduledMsg] = useState(null);
@@ -62,8 +62,9 @@ export default function ScheduleRevisionDropdown({ problem, type = 'python', but
     }
   };
 
-  const defaultBtn =
-    'flex items-center gap-1.5 px-3 py-1.5 bg-[#21262d] hover:bg-[#30363d] text-[#e6edf3] rounded-lg text-xs font-semibold border border-[#30363d] transition-colors shadow-xs';
+  const defaultBtn = compact
+    ? 'flex items-center gap-1 px-2 py-1 bg-[#21262d] hover:bg-[#30363d] text-[#e6edf3] rounded-md text-[11px] font-semibold border border-[#30363d] transition-colors shadow-xs'
+    : 'flex items-center gap-1.5 px-3 py-1.5 bg-[#21262d] hover:bg-[#30363d] text-[#e6edf3] rounded-lg text-xs font-semibold border border-[#30363d] transition-colors shadow-xs';
 
   return (
     <div className="relative inline-block">
@@ -76,8 +77,14 @@ export default function ScheduleRevisionDropdown({ problem, type = 'python', but
         className={buttonClassName || defaultBtn}
         title="Schedule spaced revision reminder for this question"
       >
-        <Calendar size={13} className="text-[#ffa116]" />
-        <span>{scheduledMsg ? `✓ Scheduled (${scheduledMsg})` : 'Schedule Revision'}</span>
+        <Calendar size={compact ? 11 : 13} className="text-[#ffa116]" />
+        <span>
+          {scheduledMsg
+            ? `✓ ${compact ? scheduledMsg : `Scheduled (${scheduledMsg})`}`
+            : compact
+              ? 'Schedule'
+              : 'Schedule Revision'}
+        </span>
         <ChevronDown size={11} className={`text-[#8b949e] transition-transform ${isOpen ? 'rotate-180' : ''}`} />
       </button>
 

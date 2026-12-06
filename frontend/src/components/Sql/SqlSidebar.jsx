@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronRight, ChevronDown, Search, Database, Brain, Zap, PanelLeftClose } from 'lucide-react';
+import { ChevronRight, ChevronDown, Search, Database, Brain, Zap, PanelLeftClose, CheckCircle2 } from 'lucide-react';
 import useAppStore from '../../stores/appStore';
 import { DIFFICULTY_TEXT_COLORS as DIFFICULTY_COLORS, STATUS_DOT_COLORS as STATUS_COLORS } from '../../utils/constants';
 
@@ -126,6 +126,7 @@ export default function SqlSidebar({ onMinimize, onItemSelect }) {
           {[
             { id: 'todo', label: 'Todo' },
             { id: 'review', label: 'Review' },
+            { id: 'mastered', label: 'Solved' },
           ].map((sf) => (
             <button
               key={sf.id}
@@ -269,7 +270,11 @@ export default function SqlSidebar({ onMinimize, onItemSelect }) {
                           isSelected ? 'bg-[#161b22] border-l-2 border-[#58a6ff]' : ''
                         }`}
                       >
-                        <div className={`w-2 h-2 rounded-full mt-1.5 flex-shrink-0 ${STATUS_COLORS[q.status] || 'bg-gray-600'}`} />
+                        {q.status === 'mastered' ? (
+                          <CheckCircle2 size={14} className="text-[#3fb950] mt-0.5 flex-shrink-0" title="Solved" />
+                        ) : (
+                          <div className={`w-2 h-2 rounded-full mt-1.5 flex-shrink-0 ${STATUS_COLORS[q.status] || 'bg-gray-600'}`} />
+                        )}
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center justify-between gap-1">
                             <span className="text-xs text-gray-200 font-medium truncate">

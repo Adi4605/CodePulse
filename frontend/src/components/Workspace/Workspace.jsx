@@ -3,10 +3,11 @@ import useAppStore from '../../stores/appStore';
 import ExplainTab from './ExplainTab';
 import DryRunTab from './DryRunTab';
 import SandboxTab from './SandboxTab';
-import { BookOpen, Play, Code, ExternalLink, ChevronUp, ChevronDown, Eye, EyeOff } from 'lucide-react';
+import { BookOpen, Play, Code, ExternalLink, ChevronUp, ChevronDown, Eye, EyeOff, CheckCircle2 } from 'lucide-react';
 import { TOPIC_NAMES } from '../../utils/topics';
 import { getPlatformMeta, getProblemRefLabel } from '../../utils/platforms';
 import { STATUS_OPTIONS, STATUS_LABELS, STATUS_BADGE_COLORS as STATUS_COLORS } from '../../utils/constants';
+import { getLanguageMeta } from '../../utils/languages';
 import ScheduleRevisionDropdown from '../Retention/ScheduleRevisionDropdown';
 import { fireConfettiBurst, fireStarBurst } from '../../utils/confetti';
 
@@ -24,14 +25,14 @@ const TABS = [
 function WorkspaceInner({ selectedProblem }) {
   const activeTab = useAppStore((s) => s.activeTab);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
-  const codeLanguage = useAppStore((s) => s.codeLanguage);
   const updateProblemStatus = useAppStore((s) => s.updateProblemStatus);
+  const savedRecord = useAppStore((s) => s.userSavedSolutions?.[selectedProblem?.id]);
 
-  const [isHeaderCompact, setIsHeaderCompact] = useState(
-    () => typeof window !== 'undefined' && (window.innerWidth < 768 || window.innerHeight < 760)
-  );
+  const [isHeaderCompact, setIsHeaderCompact] = useState(true);
   const [showPatternTag, setShowPatternTag] = useState(false);
   const transitionLockUntilRef = useRef(0);
+
+  const solvedLangs = Object.keys(savedRecord?.languages || {}).map((l) => getLanguageMeta(l).shortLabel);
 
   const toggleCompactState = (nextCompact) => {
     transitionLockUntilRef.current = performance.now() + 420;
@@ -137,6 +138,13 @@ function WorkspaceInner({ selectedProblem }) {
                       'lc-tag-hard'
                     }`}>{selectedProblem.difficulty}</span>
 
+                    {selectedProblem.status === 'mastered' && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-[#238636]/20 text-[#3fb950] border border-[#238636]/40">
+                        <CheckCircle2 size={11} />
+                        Solved{solvedLangs.length > 0 ? ` (${solvedLangs.join(', ')})` : ''}
+                      </span>
+                    )}
+
                     {selectedProblem.tier && (
                       <span className="px-1.5 py-0.2 rounded text-[10px] font-mono uppercase bg-[#21262d] text-[#8b949e] border border-[#30363d]">
                         {selectedProblem.tier}
@@ -205,11 +213,6 @@ function WorkspaceInner({ selectedProblem }) {
                   >
                     <Icon size={14} className={activeTab === id ? 'text-[#ffa116]' : 'text-[#8b949e]'} />
                     <span>{label}</span>
-                    {id === 'dryrun' && codeLanguage !== 'python' && (
-                      <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-[#21262d] text-[#8b949e] border border-[#30363d]">
-                        Py
-                      </span>
-                    )}
                   </button>
                 ))}
               </div>
@@ -245,9 +248,15 @@ function WorkspaceInner({ selectedProblem }) {
                   selectedProblem.difficulty === 'Medium' ? 'lc-tag-medium' :
                   'lc-tag-hard'
                 }`}>{selectedProblem.difficulty}</span>
+                {selectedProblem.status === 'mastered' && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#238636]/20 text-[#3fb950] border border-[#238636]/40 shrink-0">
+                    <CheckCircle2 size={10} />
+                    Solved
+                  </span>
+                )}
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                 <div role="tablist" aria-label="Problem views" className="flex items-center bg-[#0d1117] border border-[#30363d] rounded-md p-0.5">
                   {TABS.map(({ id, shortLabel, icon: Icon }) => (
                     <button
@@ -267,6 +276,8 @@ function WorkspaceInner({ selectedProblem }) {
                     </button>
                   ))}
                 </div>
+
+                <ScheduleRevisionDropdown problem={selectedProblem} type="python" compact />
 
                 <select
                   aria-label="Problem mastery status compact"

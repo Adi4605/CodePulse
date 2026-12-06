@@ -292,20 +292,8 @@ export function formatSqlReadable(sqlText) {
   return out.trim();
 }
 
-export function generateSqlLevel3Blank(starterQuery) {
-  if (!starterQuery) return 'SELECT\n    \nFROM ...;\n';
-  // Drop noisy marathon single-line header comments while keeping short hints
-  const cleanLines = starterQuery
-    .split('\n')
-    .filter(line => {
-      const t = line.trim();
-      if (t.startsWith('-- Practice Functions:')) return false;
-      if (t.startsWith('-- Expected Columns:')) return false;
-      if (t.startsWith('-- Write your SQL')) return false;
-      return true;
-    });
-  const result = cleanLines.join('\n').trim();
-  return result ? `${result}\n` : 'SELECT\n    \nFROM ...;\n';
+export function generateSqlLevel3Blank() {
+  return '-- Write your SQL query below\n';
 }
 
 export function generateSqlLevel2Scaffold(question) {
