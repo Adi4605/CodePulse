@@ -75,6 +75,54 @@ function buildGuestSyncPayload(state) {
   };
 }
 
+function computeGuestDueState(days = [], sqlPhases = []) {
+  const due = [];
+  for (const day of days) {
+    for (const p of day.problems || []) {
+      if (p.status === 'needs_review') {
+        due.push({
+          problem_id: p.id,
+          type: 'python',
+          title: p.title || '',
+          pattern: p.pattern || '',
+          difficulty: p.difficulty || 'Medium',
+          lc_number: p.lc_number || 0,
+          recall_score: 'pending',
+          mastery_level: 1,
+          review_count: 0,
+        });
+      }
+    }
+  }
+  for (const ph of sqlPhases) {
+    for (const q of ph.questions || []) {
+      if (q.status === 'needs_review') {
+        due.push({
+          problem_id: q.id,
+          type: 'sql',
+          title: q.title || q.id,
+          pattern: q.pattern || 'SQL Mastery',
+          difficulty: q.difficulty || 'Medium',
+          phase: q.phase_name || ph.title || q.phase,
+          lc_number: 0,
+          recall_score: 'pending',
+          mastery_level: 1,
+          review_count: 0,
+        });
+      }
+    }
+  }
+  return {
+    dueReviews: due,
+    retentionStats: {
+      total_reviewed: 0,
+      due_count: due.length,
+      mastered_count: 0,
+      retention_rate: 100,
+    },
+  };
+}
+
 function markDirtySync() {
   try {
     window.localStorage.setItem(DIRTY_SYNC_KEY, '1');
@@ -309,7 +357,7 @@ const useAppStore = create((set, get) => ({
       }
     } catch {
       set({ user: null, authChecked: true });
-      await Promise.all([get().fetchDays(), get().fetchSqlCurriculum()]);
+      await Promise.all([get().fetchDays(), get().fetchSqlCurriculum(), get().fetchDueReviews()]);
     }
   },
 
@@ -553,6 +601,9 @@ const useAppStore = create((set, get) => ({
         }));
       }
       set({ days: daysData, isDaysLoading: false });
+      if (!get().user) {
+        set(computeGuestDueState(daysData, get().sqlPhases));
+      }
     } catch (err) {
       console.error('Failed to fetch Python days:', err);
       set({ isDaysLoading: false });
@@ -665,7 +716,10 @@ const useAppStore = create((set, get) => ({
         ...day,
         problems: day.problems?.map((p) => (p.id === problemId ? { ...p, status } : p)) || [],
       }));
-      set({ days: updatedDays });
+      set({
+        days: updatedDays,
+        ...computeGuestDueState(updatedDays, get().sqlPhases),
+      });
       if (get().selectedProblem?.id === problemId) {
         set({ selectedProblem: { ...get().selectedProblem, status } });
       }
@@ -681,6 +735,7 @@ const useAppStore = create((set, get) => ({
       if (get().selectedProblem?.id === problemId) {
         set({ selectedProblem: { ...get().selectedProblem, status } });
       }
+      await get().fetchDueReviews();
       return true;
     } catch (err) {
       get().notify(extractApiError(err, 'Failed to update problem status.'), 'error');
@@ -769,6 +824,9 @@ const useAppStore = create((set, get) => ({
         }));
       }
       set({ sqlPhases: phasesData, isSqlLoading: false });
+      if (!get().user) {
+        set(computeGuestDueState(get().days, phasesData));
+      }
     } catch (err) {
       console.error('Failed to fetch SQL curriculum:', err);
       set({ isSqlLoading: false });
@@ -840,7 +898,10 @@ const useAppStore = create((set, get) => ({
         ...ph,
         questions: ph.questions?.map((q) => (q.id === questionId ? { ...q, status } : q)) || [],
       }));
-      set({ sqlPhases: updatedPhases });
+      set({
+        sqlPhases: updatedPhases,
+        ...computeGuestDueState(get().days, updatedPhases),
+      });
       if (get().selectedSqlQuestion?.id === questionId) {
         set({ selectedSqlQuestion: { ...get().selectedSqlQuestion, status } });
       }
@@ -856,6 +917,7 @@ const useAppStore = create((set, get) => ({
       if (get().selectedSqlQuestion?.id === questionId) {
         set({ selectedSqlQuestion: { ...get().selectedSqlQuestion, status } });
       }
+      await get().fetchDueReviews();
       return true;
     } catch (err) {
       get().notify(extractApiError(err, 'Failed to update SQL question status.'), 'error');
@@ -877,6 +939,10 @@ const useAppStore = create((set, get) => ({
   quizError: '',
 
   fetchDueReviews: async () => {
+    if (!get().user) {
+      set(computeGuestDueState(get().days, get().sqlPhases));
+      return;
+    }
     try {
       const [dueRes, statsRes] = await Promise.all([getDueReviews(), getRetentionStats()]);
       set({ dueReviews: dueRes.data, retentionStats: statsRes.data });
@@ -1164,6 +1230,8 @@ setUnauthorizedHandler(() => {
       lastSqlId: null,
       sandboxCode: '',
       sqlQueryCode: '',
+      activeInterview: null,
+      interviewResume: null,
       interviewHistory: [],
       mode: 'python',
       codeLanguage: 'python',

@@ -9,6 +9,7 @@ export default function PatternQuizModal() {
   const closeQuizModal = useAppStore((s) => s.closeQuizModal);
   const quizSprint = useAppStore((s) => s.quizSprint);
   const isQuizLoading = useAppStore((s) => s.isQuizLoading);
+  const quizError = useAppStore((s) => s.quizError);
   const openQuizModal = useAppStore((s) => s.openQuizModal);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [selectedOption, setSelectedOption] = useState(null);
@@ -86,11 +87,11 @@ export default function PatternQuizModal() {
         {!isQuizLoading && !isFinished && !currentQ && (
           <div className="p-10 text-center space-y-4">
             <p className="text-xs text-red-300">
-              {useAppStore.getState().quizError || 'Could not load quiz questions right now.'}
+              {quizError || 'Could not load quiz questions right now.'}
             </p>
             <button
               type="button"
-              onClick={() => useAppStore.getState().openQuizModal()}
+              onClick={() => openQuizModal()}
               className="px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold"
             >
               Retry Sprint

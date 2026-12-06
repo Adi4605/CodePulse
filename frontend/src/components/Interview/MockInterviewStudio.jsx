@@ -230,7 +230,7 @@ export default function MockInterviewStudio() {
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [activeInterview?.messages?.length]);
+  }, [activeInterview?.messages?.length, isSending]);
 
   useEffect(() => () => {
     if (recognitionRef.current) {
@@ -1126,6 +1126,8 @@ export default function MockInterviewStudio() {
                     type="text"
                     value={targetRole}
                     onChange={(e) => setTargetRole(e.target.value)}
+                    minLength={2}
+                    maxLength={80}
                     placeholder="Or type a custom target role..."
                     className="w-full bg-[#0d1117] border border-[#30363d] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#58a6ff]"
                   />

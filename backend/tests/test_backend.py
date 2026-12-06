@@ -810,6 +810,76 @@ class BackendCoreTests(unittest.TestCase):
                 if old_env is not None:
                     __import__("os").environ["CODEPULSE_SECRET_KEY"] = old_env
 
+    def test_retention_due_sql_and_mastered_sync(self):
+        import json
+        import uuid
+        from datetime import datetime, timedelta, timezone
+
+        uname = f"ret_sync_{uuid.uuid4().hex[:8]}"
+        u_rec = db.create_user(uname, f"{uname}@example.com", "pw_hash")
+        uid = u_rec["id"]
+        try:
+            # 1. Retention records must not include solution-only 'languages' keys
+            db.record_retention_review("p001", "blank", "python", {"title": "Two Sum"}, user_id=uid)
+            records = db.get_retention_records(user_id=uid)
+            self.assertIn("p001", records)
+            self.assertNotIn("languages", records["p001"])
+
+            # 2. SQL 'needs_review' questions without retention rows appear in the due queue
+            db.update_sql_progress_db("sql_f001", "needs_review", user_id=uid)
+            due_items = db.get_retention_due_problems(user_id=uid)
+            sql_due = [item for item in due_items if item.get("problem_id") == "sql_f001"]
+            self.assertEqual(len(sql_due), 1)
+            self.assertEqual(sql_due[0].get("type"), "sql")
+            self.assertEqual(sql_due[0].get("recall_score"), "pending")
+
+            # 3. Overdue Python & SQL items clear the due queue when manually marked 'mastered'
+            past_iso = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+            conn = db._connect()
+            try:
+                for pid, ptype in (("p001", "python"), ("sql_f001", "sql")):
+                    rec = {
+                        "problem_id": pid,
+                        "type": ptype,
+                        "next_review_date": past_iso,
+                        "interval_days": 3,
+                        "recall_score": "blank",
+                        "mastery_level": 1,
+                        "review_count": 1,
+                        "history": [{"date": past_iso, "score": "blank"}],
+                    }
+                    conn.execute(
+                        "INSERT OR REPLACE INTO user_retention (user_id, problem_id, data_json) VALUES (?, ?, ?)",
+                        (uid, pid, json.dumps(rec)),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+
+            due_ids_before = {item["problem_id"] for item in db.get_retention_due_problems(user_id=uid)}
+            self.assertIn("p001", due_ids_before)
+            self.assertIn("sql_f001", due_ids_before)
+
+            db.update_progress("p001", "mastered", user_id=uid)
+            db.update_sql_progress_db("sql_f001", "mastered", user_id=uid)
+
+            due_ids_after = {item["problem_id"] for item in db.get_retention_due_problems(user_id=uid)}
+            self.assertNotIn("p001", due_ids_after)
+            self.assertNotIn("sql_f001", due_ids_after)
+
+            updated_records = db.get_retention_records(user_id=uid)
+            self.assertGreater(len(updated_records["p001"]["history"]), 0)
+            self.assertGreater(updated_records["p001"]["next_review_date"], datetime.now(timezone.utc).isoformat())
+        finally:
+            conn = db._connect()
+            try:
+                for tbl in ("user_problem_progress", "user_sql_progress", "user_retention"):
+                    conn.execute(f"DELETE FROM {tbl} WHERE user_id = ?", (uid,))
+                conn.execute("DELETE FROM users WHERE id = ?", (uid,))
+                conn.commit()
+            finally:
+                conn.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

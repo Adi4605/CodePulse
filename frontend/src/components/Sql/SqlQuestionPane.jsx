@@ -11,6 +11,7 @@ export default function SqlQuestionPane({
   onMinimize,
   onInspectTable,
   onInsertToken,
+  onScroll,
 }) {
   const [recentToken, setRecentToken] = useState(null);
 
@@ -25,8 +26,8 @@ export default function SqlQuestionPane({
   };
   return (
     <div
-      style={{ width: `${width}px` }}
-      className={`shrink-0 flex flex-col bg-[#0d1117] h-full overflow-hidden border-r border-[#30363d] ${
+      style={{ '--pane-w': `${width}px` }}
+      className={`w-full md:w-[var(--pane-w)] shrink-0 flex flex-col bg-[#0d1117] h-full overflow-hidden border-r border-[#30363d] ${
         isDragging ? '' : 'transition-[width] duration-200 ease-out'
       }`}
     >
@@ -46,7 +47,7 @@ export default function SqlQuestionPane({
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
+      <div onScroll={onScroll} className="flex-1 overflow-y-auto p-3.5 space-y-4">
         <div className="space-y-2">
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className="px-1.5 py-0.5 bg-[#21262d] text-[#58a6ff] border border-[#30363d] rounded text-[10px] font-bold uppercase tracking-wider">

@@ -27,7 +27,7 @@ export default function ExplainTab({ onScroll }) {
     <div onScroll={onScroll} className="h-full overflow-y-auto p-6 space-y-5 bg-[#0d1117] font-sans">
       {/* 30-Second Intuition (Collapsed behind Reveal toggle to protect active recall) */}
       <div className="bg-[#161b22] border border-[#30363d] rounded-lg p-5 shadow-xs">
-        <div className="flex items-center justify-between mb-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
           <div className="flex items-center gap-2">
             <Lightbulb size={18} className="text-[#ffa116]" />
             <h2 className="text-sm font-bold text-white uppercase tracking-wider">30-Second Intuition</h2>
@@ -63,7 +63,7 @@ export default function ExplainTab({ onScroll }) {
       {/* High-Yield Pattern Anchor Card (On-Demand Toggle — Not Auto-Shown) */}
       {activeAnchor && (
         <div className="bg-[#161b22] border border-[#30363d] rounded-lg p-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Anchor size={15} className="text-[#ffa116]" />
               <span className="text-xs font-bold text-white uppercase tracking-wider">
@@ -109,7 +109,7 @@ export default function ExplainTab({ onScroll }) {
         {/* Optimal Approach Card */}
         <div className="bg-[#238636]/10 border border-[#238636]/30 rounded-lg p-4 flex flex-col justify-between">
           <div>
-            <div className="flex items-center justify-between mb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <div className="flex items-center gap-2">
                 <Zap size={16} className="text-[#3fb950]" />
                 <h3 className="font-bold text-[#3fb950] text-xs uppercase tracking-wide">Optimal Pattern Direction</h3>
@@ -200,7 +200,7 @@ export default function ExplainTab({ onScroll }) {
 
       {/* Optimal Python Solution — Locked Behind Active Recall */}
       <div className="bg-[#161b22] border border-[#30363d] rounded-lg overflow-hidden shadow-xs">
-        <div className="px-4 py-2.5 bg-[#161b22] border-b border-[#30363d] flex items-center justify-between">
+        <div className="px-4 py-2.5 bg-[#161b22] border-b border-[#30363d] flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <TrendingUp size={15} className="text-[#ffa116]" />
             <h2 className="text-xs font-bold text-white">Optimal Reference Solution (Python)</h2>

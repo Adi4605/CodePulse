@@ -15,3 +15,20 @@ export function extractProblemSignature(problem, language = 'python') {
     : '';
   return `def ${problem.function_name || 'solution'}(${params}):`;
 }
+
+export function getProblemRefLabel(problem) {
+  if (!problem) return '';
+  if (
+    problem.type === 'sql' ||
+    problem.id?.startsWith?.('sql_') ||
+    problem.problem_id?.startsWith?.('sql_')
+  ) {
+    return 'SQL Studio';
+  }
+  const plat = String(problem.platform || '').toLowerCase();
+  if (plat === 'hackerrank') return problem.platform_ref || 'HackerRank';
+  if (plat === 'codeforces') return problem.platform_ref || 'Codeforces';
+  if (Number(problem.lc_number) > 0) return `#${problem.lc_number}`;
+  if (problem.platform_ref) return problem.platform_ref;
+  return `#${problem.problem_id || problem.id || 'Custom'}`;
+}

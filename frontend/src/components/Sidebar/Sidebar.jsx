@@ -312,7 +312,7 @@ export default function Sidebar({ onMinimize, onItemSelect }) {
             >
               <div className="flex items-center gap-1.5">
                 <Brain size={14} className="text-amber-400 animate-pulse" />
-                <span>🧠 Due for Review ({pythonDue.length})</span>
+                <span>Due for Review ({pythonDue.length})</span>
               </div>
               <span className="text-[10px] text-amber-400 font-mono">
                 {showDueQueue ? 'Hide ▲' : 'Show ▼'}

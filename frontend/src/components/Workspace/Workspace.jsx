@@ -162,7 +162,7 @@ function WorkspaceInner({ selectedProblem }) {
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0 pt-1">
+                <div className="flex flex-wrap items-center gap-2 shrink-0 pt-1">
                   <ScheduleRevisionDropdown problem={selectedProblem} type="python" />
 
                   <select

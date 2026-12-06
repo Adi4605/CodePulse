@@ -302,7 +302,7 @@ export default function App() {
         <button
           type="button"
           onClick={() => setFocusMode(false)}
-          className="fixed bottom-4 right-4 z-40 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#161b22]/95 hover:bg-[#21262d] border border-[#58a6ff]/50 text-xs font-semibold text-[#79c0ff] shadow-2xl backdrop-blur-xs transition-all"
+          className="fixed top-3 right-4 z-40 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#161b22]/95 hover:bg-[#21262d] border border-[#58a6ff]/50 text-xs font-semibold text-[#79c0ff] shadow-2xl backdrop-blur-xs transition-all"
           title="Exit Focus Mode (Alt+Z or Esc)"
         >
           <Minimize2 size={13} />
@@ -328,7 +328,7 @@ export default function App() {
 
         <div
           style={{ width: isSidebarMinimized || isFocusMode || mode === 'interview' ? '0px' : `${sidebarWidth}px` }}
-          className={`hidden lg:block h-full shrink-0 overflow-hidden ${isSidebarMinimized || isFocusMode || mode === 'interview' ? 'lg:hidden' : ''} ${
+          className={`${isSidebarMinimized || isFocusMode || mode === 'interview' ? 'hidden' : 'hidden lg:block'} h-full shrink-0 overflow-hidden ${
             isDraggingSidebar ? '' : 'transition-[width] duration-200 ease-out'
           }`}
         >

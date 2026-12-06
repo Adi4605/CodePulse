@@ -107,8 +107,18 @@ export default function SqlSidebar({ onMinimize, onItemSelect }) {
             placeholder="Search functions (STDDEV, LAG, UNNEST, MD5)..."
             value={search}
             onChange={e => setSearch(e.target.value)}
-            className="w-full bg-[#0d1117] border border-[#30363d] rounded-lg pl-8 pr-3 py-1.5 text-xs text-gray-200 placeholder-gray-500 focus:outline-none focus:border-[#58a6ff] transition-colors"
+            className="w-full bg-[#0d1117] border border-[#30363d] rounded-lg pl-8 pr-7 py-1.5 text-xs text-gray-200 placeholder-gray-400 focus:outline-none focus:border-[#58a6ff] transition-colors"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              aria-label="Clear SQL search"
+              className="absolute right-2.5 top-2 text-[#8b949e] hover:text-[#e6edf3]"
+            >
+              ×
+            </button>
+          )}
         </div>
 
         {/* Status & Difficulty Quick Filter Pills */}
@@ -168,14 +178,14 @@ export default function SqlSidebar({ onMinimize, onItemSelect }) {
           className="w-full py-2 px-3 bg-[#21262d] hover:bg-[#30363d] border border-[#30363d] rounded-lg text-xs font-semibold text-[#e6edf3] flex items-center justify-center gap-1.5 shadow-sm transition-all"
         >
           <Zap size={14} className="text-[#ffa116]" />
-          <span>⚡ 2-Min Pattern Sprint</span>
+          <span>2-Min Pattern Sprint</span>
         </button>
       </div>
 
       {/* Curriculum Phases & Questions */}
       <nav className="flex-1 overflow-y-auto py-2 divide-y divide-[#30363d]/40">
         {/* Due For Review Queue (Spaced Repetition) */}
-        {sqlDue.length > 0 && (
+        {!search.trim() && sqlDue.length > 0 && (
           <div className="mx-3 mb-3 border border-amber-600/40 bg-amber-950/20 rounded-xl overflow-hidden shadow-sm">
             <button
               onClick={() => setShowDueQueue(prev => !prev)}
@@ -183,7 +193,7 @@ export default function SqlSidebar({ onMinimize, onItemSelect }) {
             >
               <div className="flex items-center gap-1.5">
                 <Brain size={14} className="text-amber-400 animate-pulse" />
-                <span>🧠 Due for Review ({sqlDue.length})</span>
+                <span>Due for Review ({sqlDue.length})</span>
               </div>
               <span className="text-[10px] text-amber-400 font-mono">
                 {showDueQueue ? 'Hide ▲' : 'Show ▼'}

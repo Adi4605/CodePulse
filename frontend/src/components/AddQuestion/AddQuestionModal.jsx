@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import useAppStore from '../../stores/appStore';
 import Modal from '../Common/Modal';
 import {
@@ -243,6 +243,9 @@ export default function AddQuestionModal() {
   const notify = useAppStore((s) => s.notify);
   const user = useAppStore((s) => s.user);
   const openAuthModal = useAppStore((s) => s.openAuthModal);
+  const selectProblem = useAppStore((s) => s.selectProblem);
+  const setMode = useAppStore((s) => s.setMode);
+  const searchSeqRef = useRef(0);
   const [importTab, setImportTab] = useState('search'); // 'search' | 'paste'
   const [selectedPlatform, setSelectedPlatform] = useState('all'); // 'all' | 'leetcode' | 'hackerrank' | 'codeforces'
 
@@ -261,16 +264,21 @@ export default function AddQuestionModal() {
 
   // Load initial search results cleanly whenever selectedPlatform changes
   const runPlatformSearch = useCallback(async (plat = selectedPlatform, q = searchQuery) => {
+    const seq = ++searchSeqRef.current;
     setIsSearching(true);
     setFetchError(null);
     try {
       const res = await searchPlatformQuestions(plat, q, 21);
+      if (seq !== searchSeqRef.current) return;
       setSearchResults(res.data?.results || []);
     } catch (err) {
+      if (seq !== searchSeqRef.current) return;
       setFetchError(err.response?.data?.detail || err.message || 'Search failed');
       setSearchResults([]);
     } finally {
-      setIsSearching(false);
+      if (seq === searchSeqRef.current) {
+        setIsSearching(false);
+      }
     }
   }, [selectedPlatform, searchQuery]);
 
@@ -300,6 +308,15 @@ export default function AddQuestionModal() {
       return false;
     });
   }, [parsedData, days]);
+
+  const isBuiltInMatch = Boolean(existingProblem && existingProblem.tier !== 'custom');
+
+  const handleOpenExistingProblem = () => {
+    if (!existingProblem) return;
+    setMode('python');
+    selectProblem(existingProblem);
+    toggleAddModal();
+  };
 
   const handleImportQuestion = async (platform, queryKey) => {
     const q = (queryKey || searchQuery || '').trim();
@@ -725,18 +742,33 @@ export default function AddQuestionModal() {
               </div>
 
               {existingProblem && (
-                <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl flex items-start gap-3 text-amber-200 text-xs">
-                  <AlertTriangle size={17} className="text-[#ffa116] shrink-0 mt-0.5" />
-                  <div>
-                    <span className="font-bold text-[#ffa116]">Question Already In Your Studio (Update Mode)</span>
-                    <p className="text-gray-300 mt-0.5">
-                      Matched <strong>{existingProblem.title}</strong> under{' '}
-                      <span className="text-[#58a6ff] font-semibold">
-                        {TOPIC_NAMES[existingProblem.day_id] || existingProblem.day_id}
+                <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl flex items-start justify-between gap-3 text-amber-200 text-xs">
+                  <div className="flex items-start gap-3">
+                    <AlertTriangle size={17} className="text-[#ffa116] shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-bold text-[#ffa116]">
+                        {isBuiltInMatch
+                          ? 'Built-In Curriculum Problem Already Available'
+                          : 'Question Already In Your Studio (Update Mode)'}
                       </span>
-                      . Saving updates code & test cases while preserving revision history.
-                    </p>
+                      <p className="text-gray-300 mt-0.5">
+                        Matched <strong>{existingProblem.title}</strong> under{' '}
+                        <span className="text-[#58a6ff] font-semibold">
+                          {TOPIC_NAMES[existingProblem.day_id] || existingProblem.day_id}
+                        </span>
+                        {isBuiltInMatch
+                          ? '. Built-in problems are read-only — open it directly in the Arena or rename/modify to save as a custom variant.'
+                          : '. Saving updates code & test cases while preserving revision history.'}
+                      </p>
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={handleOpenExistingProblem}
+                    className="shrink-0 px-3 py-1.5 rounded-lg bg-[#21262d] hover:bg-[#30363d] text-[#79c0ff] border border-[#30363d] text-xs font-semibold transition-colors"
+                  >
+                    Open in Studio
+                  </button>
                 </div>
               )}
 
@@ -869,6 +901,14 @@ export default function AddQuestionModal() {
                 Sign In to Save
               </button>
             </div>
+          ) : isBuiltInMatch ? (
+            <button
+              type="button"
+              onClick={handleOpenExistingProblem}
+              className="flex items-center gap-2 px-5 py-2 bg-[#1f6feb] hover:bg-[#388bfd] text-white rounded-lg text-xs font-bold transition-all shadow-sm"
+            >
+              Open Built-In Problem
+            </button>
           ) : (
             <button
               type="button"

@@ -1294,12 +1294,38 @@ def upsert_problem(problem: dict, user_id: str | None = None) -> dict:
     return _enrich_problem(p_clean)
 
 
+def _advance_due_retention_on_mastered(conn, user_id: str, problem_id: str, now_dt: datetime) -> None:
+    """Push currently-due spaced-repetition items forward when manually marked mastered."""
+    row = conn.execute(
+        "SELECT data_json FROM user_retention WHERE user_id = ? AND problem_id = ?",
+        (user_id, problem_id),
+    ).fetchone()
+    if not row:
+        return
+    try:
+        rec = json.loads(row["data_json"])
+    except (TypeError, ValueError):
+        return
+    if not isinstance(rec, dict):
+        return
+    now_iso = now_dt.isoformat()
+    if rec.get("next_review_date", "") <= now_iso:
+        interval_days = max(int(rec.get("interval_days") or 7), 7)
+        rec["interval_days"] = interval_days
+        rec["next_review_date"] = (now_dt + timedelta(days=interval_days)).isoformat()
+        conn.execute(
+            "INSERT OR REPLACE INTO user_retention (user_id, problem_id, data_json) VALUES (?, ?, ?)",
+            (user_id, problem_id, json.dumps(rec, ensure_ascii=False)),
+        )
+
+
 def update_progress(problem_id: str, status: str, user_id: str | None = None) -> dict:
     """Atomically update problem status for a specific user."""
     _ensure_initialized()
     if not user_id:
         raise PermissionError("Authentication required")
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
     with _DB_LOCK:
         conn = _connect()
         try:
@@ -1315,6 +1341,8 @@ def update_progress(problem_id: str, status: str, user_id: str | None = None) ->
                 "INSERT OR REPLACE INTO user_problem_progress (user_id, problem_id, status, updated_at) VALUES (?, ?, ?, ?)",
                 (user_id, problem_id, status, now_iso),
             )
+            if status == "mastered":
+                _advance_due_retention_on_mastered(conn, user_id, problem_id, now_dt)
             conn.commit()
         finally:
             conn.close()
@@ -1516,7 +1544,6 @@ def get_retention_records(user_id: str | None = None) -> dict[str, dict]:
     for r in rows:
         rec = json.loads(r["data_json"])
         if isinstance(rec, dict):
-            rec["languages"] = _normalize_solution_languages(rec)
             out[r["problem_id"]] = rec
     return out
 
@@ -1548,6 +1575,14 @@ def get_retention_due_problems(user_id: str | None = None) -> list[dict]:
                 """,
                 (user_id, user_id),
             ).fetchall()
+            sql_nr_rows = conn.execute(
+                """
+                SELECT question_id
+                FROM user_sql_progress
+                WHERE user_id = ? AND status = 'needs_review'
+                """,
+                (user_id,),
+            ).fetchall()
         finally:
             conn.close()
 
@@ -1570,6 +1605,31 @@ def get_retention_due_problems(user_id: str | None = None) -> list[dict]:
                 "review_count": 0,
             })
             seen_ids.add(pid)
+
+    if sql_nr_rows:
+        from seed_data.sql_curriculum import SQL_CURRICULUM
+
+        sql_by_id = {q["id"]: q for q in SQL_CURRICULUM}
+        for sr in sql_nr_rows:
+            qid = sr["question_id"]
+            if qid not in seen_ids:
+                q = sql_by_id.get(qid, {})
+                due_list.append({
+                    "problem_id": qid,
+                    "type": "sql",
+                    "title": q.get("title", qid),
+                    "pattern": q.get("pattern", "SQL Mastery"),
+                    "difficulty": q.get("difficulty", "Medium"),
+                    "phase": q.get("phase_name") or q.get("phase"),
+                    "lc_number": 0,
+                    "last_reviewed": None,
+                    "next_review_date": now_iso,
+                    "interval_days": 1,
+                    "recall_score": "pending",
+                    "mastery_level": 1,
+                    "review_count": 0,
+                })
+                seen_ids.add(qid)
 
     return due_list
 
@@ -1747,7 +1807,8 @@ def update_sql_progress_db(question_id: str, status: str, user_id: str | None = 
     _ensure_initialized()
     if not user_id:
         raise PermissionError("Authentication required")
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
     with _DB_LOCK:
         conn = _connect()
         try:
@@ -1755,6 +1816,8 @@ def update_sql_progress_db(question_id: str, status: str, user_id: str | None = 
                 "INSERT OR REPLACE INTO user_sql_progress (user_id, question_id, status, updated_at) VALUES (?, ?, ?, ?)",
                 (user_id, question_id, status, now_iso),
             )
+            if status == "mastered":
+                _advance_due_retention_on_mastered(conn, user_id, question_id, now_dt)
             conn.commit()
         finally:
             conn.close()

@@ -3,6 +3,7 @@ import { X, Brain, CheckCircle, Eye, Sparkles, StickyNote } from 'lucide-react';
 import useAppStore from '../../stores/appStore';
 import PatternAnchorCard from './PatternAnchorCard';
 import { fireConfettiBurst, fireStarBurst } from '../../utils/confetti';
+import { getProblemRefLabel } from '../../utils/problemHelpers';
 import Modal from '../Common/Modal';
 
 export default function FlashRecallModal() {
@@ -16,6 +17,7 @@ export default function FlashRecallModal() {
   const fetchUserNote = useAppStore((s) => s.fetchUserNote);
   const [revealed, setRevealed] = useState(false);
   const [userThoughts, setUserThoughts] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [selectedRating, setSelectedRating] = useState(null);
   const closeTimerRef = useRef(null);
@@ -38,35 +40,44 @@ export default function FlashRecallModal() {
 
   if (!isRecallModalOpen || !recallModalItem) return null;
 
-  const isSql = recallModalItem.type === 'sql' || recallModalItem.id?.startsWith?.('sql_');
+  const isSql =
+    recallModalItem.type === 'sql' ||
+    recallModalItem.id?.startsWith?.('sql_') ||
+    recallModalItem.problem_id?.startsWith?.('sql_');
 
   const handleRate = async (score) => {
+    if (isSubmitting || submitted) return;
+    setIsSubmitting(true);
     setSelectedRating(score);
-    const ok = await submitRecallReview(
-      recallModalItem.problem_id || recallModalItem.id,
-      score,
-      isSql ? 'sql' : 'python',
-      {
-        title: recallModalItem.title,
-        pattern: recallModalItem.pattern,
-        difficulty: recallModalItem.difficulty,
-        lc_number: recallModalItem.lc_number
+    try {
+      const ok = await submitRecallReview(
+        recallModalItem.problem_id || recallModalItem.id,
+        score,
+        isSql ? 'sql' : 'python',
+        {
+          title: recallModalItem.title,
+          pattern: recallModalItem.pattern,
+          difficulty: recallModalItem.difficulty,
+          lc_number: recallModalItem.lc_number,
+        }
+      );
+      if (!ok) {
+        setSelectedRating(null);
+        return;
       }
-    );
-    if (!ok) {
-      setSelectedRating(null);
-      return;
+      if (score === 'instant') {
+        fireConfettiBurst();
+      } else if (score === 'hesitant') {
+        fireStarBurst();
+      }
+      setSubmitted(true);
+      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = setTimeout(() => {
+        closeRecallModal();
+      }, 1200);
+    } finally {
+      setIsSubmitting(false);
     }
-    if (score === 'instant') {
-      fireConfettiBurst();
-    } else if (score === 'hesitant') {
-      fireStarBurst();
-    }
-    setSubmitted(true);
-    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-    closeTimerRef.current = setTimeout(() => {
-      closeRecallModal();
-    }, 1200);
   };
 
   return (
@@ -84,7 +95,7 @@ export default function FlashRecallModal() {
                   Spaced Retrieval Test
                 </span>
                 <span className="text-xs text-gray-400">
-                  {isSql ? 'SQL Studio' : `#${recallModalItem.lc_number || recallModalItem.id}`}
+                  {getProblemRefLabel(recallModalItem)}
                 </span>
               </div>
               <h2 id="flash-recall-title" className="text-lg font-bold text-white mt-0.5">{recallModalItem.title}</h2>
@@ -170,7 +181,7 @@ export default function FlashRecallModal() {
                   {/* Blank */}
                   <button
                     onClick={() => handleRate('blank')}
-                    disabled={submitted}
+                    disabled={submitted || isSubmitting}
                     className={`p-3 rounded-xl border text-center transition-all ${
                       selectedRating === 'blank'
                         ? 'bg-red-950 border-red-500 text-red-200 ring-2 ring-red-500'
@@ -185,7 +196,7 @@ export default function FlashRecallModal() {
                   {/* Hesitant */}
                   <button
                     onClick={() => handleRate('hesitant')}
-                    disabled={submitted}
+                    disabled={submitted || isSubmitting}
                     className={`p-3 rounded-xl border text-center transition-all ${
                       selectedRating === 'hesitant'
                         ? 'bg-amber-950 border-amber-500 text-amber-200 ring-2 ring-amber-500'
@@ -200,7 +211,7 @@ export default function FlashRecallModal() {
                   {/* Instant */}
                   <button
                     onClick={() => handleRate('instant')}
-                    disabled={submitted}
+                    disabled={submitted || isSubmitting}
                     className={`p-3 rounded-xl border text-center transition-all ${
                       selectedRating === 'instant'
                         ? 'bg-emerald-950 border-emerald-500 text-emerald-200 ring-2 ring-emerald-500'

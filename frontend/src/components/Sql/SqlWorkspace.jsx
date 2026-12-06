@@ -99,7 +99,9 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
   const [mobileSqlPane, setMobileSqlPane] = useState('editor'); // 'question' | 'editor'
   const [activeSqlHint, setActiveSqlHint] = useState(null);
   const [savedSuccessMsg, setSavedSuccessMsg] = useState(false);
-  const [isHeaderCompact, setIsHeaderCompact] = useState(false);
+  const [isHeaderCompact, setIsHeaderCompact] = useState(
+    () => typeof window !== 'undefined' && (window.innerWidth < 768 || window.innerHeight < 760)
+  );
   const transitionLockUntilRef = useRef(0);
   const sqlSplitRef = useRef(null);
   const sqlEditorViewRef = useRef(null);
@@ -217,10 +219,18 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
   const guide = selectedSqlQuestion.study_guide;
 
   const handleRun = useCallback(async () => {
+    if (!selectedSqlQuestion?.id) return;
+    const targetQid = selectedSqlQuestion.id;
+    const runSqlText = sqlQueryCode;
+    const wasAuthed = Boolean(useAppStore.getState().user);
     setIsSqlResultsMinimized(false);
-    const results = await executeSqlQuery(selectedSqlQuestion.id, sqlQueryCode);
+    const results = await executeSqlQuery(targetQid, runSqlText);
+    const curState = useAppStore.getState();
+    if (curState.selectedSqlQuestion?.id !== targetQid || Boolean(curState.user) !== wasAuthed) {
+      return;
+    }
     if (results?.passed) {
-      await savePassingSolution(selectedSqlQuestion.id, sqlQueryCode, 'sql');
+      await savePassingSolution(targetQid, runSqlText, 'sql');
       setSavedSuccessMsg(true);
       fireConfettiBurst();
       setTimeout(() => setSavedSuccessMsg(false), 5000);
@@ -410,13 +420,15 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
               </div>
 
               {/* Tab Switcher */}
-              <div className="flex gap-1 mt-3 overflow-x-auto">
+              <div role="tablist" aria-label="SQL workspace tabs" className="flex gap-1 mt-3 overflow-x-auto no-scrollbar">
                 {TABS.map(({ id, label, icon: Icon }) => (
                   <button
                     key={id}
                     type="button"
+                    role="tab"
+                    aria-selected={sqlActiveTab === id}
                     onClick={() => handleTabSwitch(id)}
-                    className={`flex items-center gap-2 px-4 py-2 rounded-t-lg text-xs font-semibold transition-colors ${
+                    className={`shrink-0 whitespace-nowrap flex items-center gap-2 px-4 py-2 rounded-t-lg text-xs font-semibold transition-colors ${
                       sqlActiveTab === id
                         ? 'bg-[#0d1117] text-[#58a6ff] border-b-2 border-[#58a6ff]'
                         : 'text-gray-400 hover:text-gray-200 hover:bg-[#21262d]/50'
@@ -442,11 +454,11 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
           <div className="overflow-hidden min-h-0">
             <div
               style={SMOOTH_TRANSITION_STYLE}
-              className={`px-5 py-2 flex items-center justify-between gap-3 transition-transform ${
+              className={`px-4 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2 sm:gap-3 transition-transform ${
                 isHeaderCompact ? 'translate-y-0' : 'translate-y-2'
               }`}
             >
-              <div className="flex items-center gap-2 min-w-0 flex-1">
+              <div className="flex items-center gap-2 min-w-0 flex-1 basis-[200px]">
                 <span className="text-[10px] font-bold uppercase text-[#58a6ff] bg-[#21262d] border border-[#30363d] px-1.5 py-0.5 rounded shrink-0 font-mono">
                   P{selectedSqlQuestion.phase}
                 </span>
@@ -462,14 +474,16 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
                 </span>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
-                <div className="flex items-center bg-[#0d1117] border border-[#30363d] rounded-md p-0.5">
+              <div className="flex flex-wrap items-center gap-2 shrink-0 max-w-full">
+                <div role="tablist" aria-label="SQL workspace compact tabs" className="flex items-center bg-[#0d1117] border border-[#30363d] rounded-md p-0.5 overflow-x-auto no-scrollbar max-w-full">
                   {TABS.map(({ id, shortLabel, icon: Icon }) => (
                     <button
                       key={id}
                       type="button"
+                      role="tab"
+                      aria-selected={sqlActiveTab === id}
                       onClick={() => handleTabSwitch(id)}
-                      className={`flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
+                      className={`shrink-0 whitespace-nowrap flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
                         sqlActiveTab === id
                           ? 'bg-[#21262d] text-[#58a6ff]'
                           : 'text-gray-400 hover:text-gray-200'
@@ -1080,7 +1094,7 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
         {/* Main Split: Question & Target Tables (Left) | Resizable SQL Editor & Results (Right) */}
         <div className="flex-1 flex overflow-hidden">
           {!isSqlPromptMinimized && (
-            <div className={mobileSqlPane === 'question' ? 'flex w-full md:w-auto h-full shrink-0 [&>*:first-child]:w-full md:[&>*:first-child]:w-auto' : 'hidden md:flex h-full shrink-0'}>
+            <div className={mobileSqlPane === 'question' ? 'flex w-full md:w-auto h-full shrink-0' : 'hidden md:flex h-full shrink-0'}>
               <SqlQuestionPane
                 question={selectedSqlQuestion}
                 sqlSchemaTables={sqlSchemaTables}
@@ -1089,6 +1103,7 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
                 onMinimize={() => setIsSqlPromptMinimized(true)}
                 onInspectTable={handleInspectTable}
                 onInsertToken={handleInsertSqlToken}
+                onScroll={handleContentScroll}
               />
 
               <div
@@ -1245,7 +1260,7 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-gray-800">
-                              {sqlResults.user_rows.map((row, rIdx) => {
+                              {(sqlResults.user_rows || []).map((row, rIdx) => {
                                 const expRow = sqlResults.expected_rows?.[rIdx];
                                 const isExtraRow = !sqlResults.passed && !expRow;
                                 return (
@@ -1280,13 +1295,13 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
 
                       <div className="border border-gray-800 rounded-xl overflow-hidden bg-gray-950">
                         <div className="px-3.5 py-2 bg-gray-800/80 border-b border-gray-700 text-xs font-bold text-green-300">
-                          Target Expected Report ({sqlResults.expected_rows.length} rows)
+                          Target Expected Report ({(sqlResults.expected_rows || []).length} rows)
                         </div>
                         <div className="overflow-x-auto max-h-56 overflow-y-auto">
                           <table className="w-full text-xs font-mono">
                             <thead className="bg-gray-900 text-gray-400 sticky top-0">
                               <tr>
-                                {sqlResults.expected_columns.map((col, cIdx) => {
+                                {(sqlResults.expected_columns || []).map((col, cIdx) => {
                                   const colMismatch = !sqlResults.passed && sqlResults.column_diffs?.[cIdx]?.mismatch;
                                   return (
                                     <th
@@ -1304,7 +1319,7 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-gray-800">
-                              {sqlResults.expected_rows.map((row, rIdx) => {
+                              {(sqlResults.expected_rows || []).map((row, rIdx) => {
                                 const usrRow = sqlResults.user_rows?.[rIdx];
                                 return (
                                   <tr key={rIdx} className="hover:bg-gray-800/40">

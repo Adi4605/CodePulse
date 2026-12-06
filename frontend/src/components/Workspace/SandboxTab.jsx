@@ -146,6 +146,8 @@ export default function SandboxTab({ onScroll }) {
 
   const handleLanguageChange = (nextLang) => {
     setActiveHint(null);
+    setPeekCount(0);
+    setSavedSuccessMsg(false);
     setCodeLanguage(nextLang);
     const nextDraftKey = getDraftStorageKey(selectedProblem?.id, nextLang);
     const hasNextDraft = Boolean(
@@ -303,16 +305,27 @@ export default function SandboxTab({ onScroll }) {
       handleRunAll();
       return;
     }
+    const targetProbId = selectedProblem.id;
+    const runLang = codeLanguage;
+    const wasAuthed = Boolean(useAppStore.getState().user);
     setIsRightPaneMinimized(false);
     setActiveSideTab('results');
     await runSandbox(
       code,
       selectedProblem.function_name,
       [{ input: chosen.input, expected: chosen.expected, label: chosen.label }],
-      selectedProblem.id,
-      codeLanguage,
+      targetProbId,
+      runLang,
       judge0Config
     );
+    const curState = useAppStore.getState();
+    if (
+      curState.selectedProblem?.id !== targetProbId ||
+      curState.codeLanguage !== runLang ||
+      Boolean(curState.user) !== wasAuthed
+    ) {
+      return;
+    }
   }, [code, codeLanguage, handleRunAll, judge0Config, langMeta.execution, langMeta.label, notify, runSandbox, selectedCaseIdx, selectedProblem, setIsRightPaneMinimized, testCases]);
 
   const handleDryRunCase = useCallback(async (caseIdx = selectedCaseIdx) => {
@@ -344,6 +357,8 @@ export default function SandboxTab({ onScroll }) {
       onConfirm: () => {
         setActiveLevel('level3');
         setActiveHint(null);
+        setPeekCount(0);
+        setSavedSuccessMsg(false);
         resetDraftCode(selectedProblem.id, starter, codeLanguage);
         notify(`${langMeta.shortLabel} draft reset cleanly.`, 'info', 2000);
       },

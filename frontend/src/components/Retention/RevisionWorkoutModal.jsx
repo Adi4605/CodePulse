@@ -6,6 +6,7 @@ import {
 import useAppStore from '../../stores/appStore';
 import { runCode, runSqlQuery } from '../../api/client';
 import { executePythonBatchWithFallback } from '../../utils/pyodideRunner';
+import { UNORDERED_PROBLEM_IDS } from '../../utils/languages';
 import { extractApiError } from '../../utils/errorMessage';
 import Modal from '../Common/Modal';
 import CodeMirror from '@uiw/react-codemirror';
@@ -198,7 +199,8 @@ function RevisionWorkoutInner({
           fullProblem.function_name,
           cases,
           fullProblem.id,
-          runCode
+          runCode,
+          UNORDERED_PROBLEM_IDS.has(fullProblem.id)
         );
         setIsRunning(false);
         setTestResults(res);
@@ -387,7 +389,7 @@ function RevisionWorkoutInner({
                     className="flex items-center gap-1 text-xs text-yellow-400 hover:text-yellow-300 font-semibold"
                   >
                     <Lightbulb size={13} />
-                    Peek Next Line {hintCount > 0 && `(${hintCount})`}
+                    {isSql ? 'Peek Next Clause' : 'Peek Next Line'} {hintCount > 0 && `(${hintCount})`}
                   </button>
                 </div>
                 <div className="flex-1 overflow-auto">
@@ -437,9 +439,46 @@ function RevisionWorkoutInner({
                     </div>
                   )}
 
-                  {isSql && testResults?.user_rows && (
-                    <div className="p-3 bg-gray-950 border border-gray-800 rounded-xl text-xs text-gray-300">
-                      Returned {testResults.user_rows.length} rows in {testResults.execution_time_ms}ms
+                  {isSql && testResults && !testResults.error && (
+                    <div className="space-y-2">
+                      <div className={`p-3 rounded-xl border text-xs ${
+                        testResults.passed
+                          ? 'bg-emerald-950/50 border-emerald-800/60 text-emerald-200'
+                          : 'bg-red-950/60 border-red-800/60 text-red-200'
+                      }`}>
+                        <div className="font-bold mb-1">
+                          {testResults.passed
+                            ? 'Exact Match'
+                            : testResults.mismatch_reason === 'column_mismatch'
+                              ? 'Column Alias / Count Mismatch'
+                              : testResults.mismatch_reason === 'row_count'
+                                ? 'Row Count Mismatch'
+                                : testResults.mismatch_reason === 'row_order'
+                                  ? 'Values Match, Sort Order Differs'
+                                  : 'Output Values Differ From Expected'}
+                        </div>
+                        <div className="text-[11px] opacity-90">
+                          Your rows: {(testResults.user_rows || []).length} • Expected:{' '}
+                          {(testResults.expected_rows || []).length} ({testResults.execution_time_ms ?? 0}ms)
+                        </div>
+                      </div>
+
+                      {!testResults.passed && (
+                        <div className="p-2.5 bg-gray-950 border border-gray-800 rounded-xl space-y-2 text-[11px] font-mono">
+                          <div>
+                            <div className="text-red-300 font-bold mb-1">Your Columns ({(testResults.user_columns || []).length})</div>
+                            <div className="text-gray-300 break-words">
+                              {(testResults.user_columns || []).join(', ') || 'None'}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-emerald-300 font-bold mb-1">Expected Columns ({(testResults.expected_columns || []).length})</div>
+                            <div className="text-gray-300 break-words">
+                              {(testResults.expected_columns || []).join(', ') || 'None'}
+                            </div>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
 

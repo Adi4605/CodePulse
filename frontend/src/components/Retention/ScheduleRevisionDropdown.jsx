@@ -1,22 +1,33 @@
 import { useState, useRef, useEffect } from 'react';
-import { Calendar, ChevronDown, Zap } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Calendar, ChevronDown, Zap, Loader2 } from 'lucide-react';
 import useAppStore from '../../stores/appStore';
+import { useFloatingMenu } from '../../hooks/useFloatingMenu';
+
+const INTERVAL_OPTIONS = [
+  { days: 1, label: 'Tomorrow', title: 'Tomorrow (Day 1)', suffix: '+1d' },
+  { days: 3, label: '3 Days', title: 'In 3 Days', suffix: '+3d' },
+  { days: 7, label: '1 Week', title: 'In 1 Week (Day 7)', suffix: '+7d' },
+  { days: 14, label: '2 Weeks', title: 'In 2 Weeks (Day 14)', suffix: '+14d' },
+];
 
 export default function ScheduleRevisionDropdown({ problem, type = 'python', buttonClassName = '' }) {
   const scheduleCustomRevision = useAppStore((s) => s.scheduleCustomRevision);
   const startRevisionWorkout = useAppStore((s) => s.startRevisionWorkout);
-  const [isOpen, setIsOpen] = useState(false);
   const [scheduledMsg, setScheduledMsg] = useState(null);
-  const menuRef = useRef(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const confirmTimerRef = useRef(null);
+
+  const { isOpen, coords, triggerRef, menuRef, closeMenu, toggleMenu } = useFloatingMenu({
+    width: 224,
+    estimatedHeight: 265,
+    align: 'right',
+  });
 
   useEffect(() => {
-    function handleClickOutside(e) {
-      if (menuRef.current && !menuRef.current.contains(e.target)) {
-        setIsOpen(false);
-      }
-    }
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    return () => {
+      if (confirmTimerRef.current) clearTimeout(confirmTimerRef.current);
+    };
   }, []);
 
   if (!problem) return null;
@@ -24,96 +35,102 @@ export default function ScheduleRevisionDropdown({ problem, type = 'python', but
   const problemId = problem.problem_id || problem.id;
 
   const handleSelect = async (days, label) => {
+    if (isSaving) return;
     if (days === 0) {
-      setIsOpen(false);
+      closeMenu();
       startRevisionWorkout([{ ...problem, problem_id: problemId, type }]);
       return;
     }
 
-    const ok = await scheduleCustomRevision(problemId, days, type, {
-      title: problem.title,
-      pattern: problem.pattern,
-      difficulty: problem.difficulty,
-      lc_number: problem.lc_number,
-      topic: problem.topic
-    });
-    setIsOpen(false);
-    if (ok) {
-      setScheduledMsg(label);
-      setTimeout(() => setScheduledMsg(null), 3000);
+    setIsSaving(true);
+    try {
+      const ok = await scheduleCustomRevision(problemId, days, type, {
+        title: problem.title,
+        pattern: problem.pattern,
+        difficulty: problem.difficulty,
+        lc_number: problem.lc_number,
+        topic: problem.topic,
+      });
+      closeMenu();
+      if (ok) {
+        if (confirmTimerRef.current) clearTimeout(confirmTimerRef.current);
+        setScheduledMsg(label);
+        confirmTimerRef.current = setTimeout(() => setScheduledMsg(null), 3000);
+      }
+    } finally {
+      setIsSaving(false);
     }
   };
 
-  const defaultBtn = "flex items-center gap-1.5 px-3 py-1.5 bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg text-xs font-semibold border border-gray-700 transition-colors shadow-xs";
+  const defaultBtn =
+    'flex items-center gap-1.5 px-3 py-1.5 bg-[#21262d] hover:bg-[#30363d] text-[#e6edf3] rounded-lg text-xs font-semibold border border-[#30363d] transition-colors shadow-xs';
 
   return (
-    <div className="relative inline-block" ref={menuRef}>
+    <div className="relative inline-block">
       <button
-        onClick={() => setIsOpen(prev => !prev)}
+        ref={triggerRef}
+        type="button"
+        onClick={toggleMenu}
+        aria-haspopup="menu"
+        aria-expanded={isOpen}
         className={buttonClassName || defaultBtn}
         title="Schedule spaced revision reminder for this question"
       >
-        <Calendar size={13} className="text-amber-400" />
+        <Calendar size={13} className="text-[#ffa116]" />
         <span>{scheduledMsg ? `✓ Scheduled (${scheduledMsg})` : 'Schedule Revision'}</span>
-        <ChevronDown size={11} className="text-gray-400" />
+        <ChevronDown size={11} className={`text-[#8b949e] transition-transform ${isOpen ? 'rotate-180' : ''}`} />
       </button>
 
-      {isOpen && (
-        <div className="absolute right-0 mt-1.5 w-56 bg-gray-900 border border-gray-700 rounded-xl shadow-2xl p-1.5 z-50 animate-in fade-in zoom-in-95 duration-100">
-          <div className="px-2.5 py-1.5 border-b border-gray-800 text-[10px] uppercase font-bold text-gray-400 tracking-wider">
-            Set Spaced Review Interval
-          </div>
+      {isOpen &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="menu"
+            aria-label="Schedule spaced revision options"
+            style={{ top: `${coords.top}px`, left: `${coords.left}px` }}
+            className="fixed w-56 bg-[#161b22] border border-[#30363d] rounded-xl shadow-2xl p-1.5 z-[70] animate-pop"
+          >
+            <div className="px-2.5 py-1.5 border-b border-[#21262d] text-[10px] uppercase font-bold text-[#8b949e] tracking-wider flex items-center justify-between">
+              <span>Set Spaced Review Interval</span>
+              {isSaving && <Loader2 size={11} className="animate-spin text-[#ffa116]" />}
+            </div>
 
-          <div className="py-1 space-y-0.5">
-            <button
-              onClick={() => handleSelect(0, 'Now')}
-              className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs hover:bg-amber-950/60 text-amber-300 font-medium flex items-center justify-between transition-colors"
-            >
-              <span className="flex items-center gap-1.5">
-                <Zap size={13} className="text-yellow-400" />
-                ⚡ Drill Right Now
-              </span>
-              <span className="text-[10px] text-amber-500 font-mono">Today</span>
-            </button>
+            <div className="py-1 space-y-0.5">
+              <button
+                type="button"
+                role="menuitem"
+                disabled={isSaving}
+                onClick={() => handleSelect(0, 'Now')}
+                className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs hover:bg-[#ffa116]/15 text-[#ffa116] font-medium flex items-center justify-between transition-colors disabled:opacity-50"
+              >
+                <span className="flex items-center gap-1.5">
+                  <Zap size={13} className="text-[#ffa116]" />
+                  <span>Drill Right Now</span>
+                </span>
+                <span className="text-[10px] text-[#ffa116]/90 font-mono">Today</span>
+              </button>
 
-            <button
-              onClick={() => handleSelect(1, 'Tomorrow')}
-              className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs hover:bg-gray-800 text-gray-200 flex items-center justify-between transition-colors"
-            >
-              <span>Tomorrow (Day 1)</span>
-              <span className="text-[10px] text-gray-500 font-mono">+1d</span>
-            </button>
+              {INTERVAL_OPTIONS.map((opt) => (
+                <button
+                  key={opt.days}
+                  type="button"
+                  role="menuitem"
+                  disabled={isSaving}
+                  onClick={() => handleSelect(opt.days, opt.label)}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs hover:bg-[#21262d] text-[#e6edf3] flex items-center justify-between transition-colors disabled:opacity-50"
+                >
+                  <span>{opt.title}</span>
+                  <span className="text-[10px] text-[#8b949e] font-mono">{opt.suffix}</span>
+                </button>
+              ))}
+            </div>
 
-            <button
-              onClick={() => handleSelect(3, '3 Days')}
-              className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs hover:bg-gray-800 text-gray-200 flex items-center justify-between transition-colors"
-            >
-              <span>In 3 Days</span>
-              <span className="text-[10px] text-gray-500 font-mono">+3d</span>
-            </button>
-
-            <button
-              onClick={() => handleSelect(7, '1 Week')}
-              className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs hover:bg-gray-800 text-gray-200 flex items-center justify-between transition-colors"
-            >
-              <span>In 1 Week (Day 7)</span>
-              <span className="text-[10px] text-gray-500 font-mono">+7d</span>
-            </button>
-
-            <button
-              onClick={() => handleSelect(14, '2 Weeks')}
-              className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs hover:bg-gray-800 text-gray-200 flex items-center justify-between transition-colors"
-            >
-              <span>In 2 Weeks (Day 14)</span>
-              <span className="text-[10px] text-gray-500 font-mono">+14d</span>
-            </button>
-          </div>
-
-          <div className="px-2.5 py-1.5 border-t border-gray-800 text-[10px] text-gray-500 leading-tight">
-            Will automatically appear in your Daily Revision Reminder queue.
-          </div>
-        </div>
-      )}
+            <div className="px-2.5 py-1.5 border-t border-[#21262d] text-[10px] text-[#8b949e] leading-tight">
+              Will automatically appear in your Daily Revision Reminder queue.
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
