@@ -69,3 +69,11 @@ export function fireStarBurst() {
     scalar: 0.9
   });
 }
+
+export function stopConfetti() {
+  try {
+    confetti.reset();
+  } catch {
+    // ignore reset errors outside browser DOM
+  }
+}

@@ -11,6 +11,7 @@ import { generateSqlLevel3Blank } from '../utils/fadedCodeGenerator';
 import { extractApiError } from '../utils/errorMessage';
 import { executePythonBatchWithFallback, runPyodideTrace } from '../utils/pyodideRunner';
 import { runJsTsBatch, runJsTsTrace } from '../utils/jsRunner';
+import { stopConfetti } from '../utils/confetti';
 import {
   UNORDERED_PROBLEM_IDS,
   getDraftStorageKey,
@@ -229,6 +230,7 @@ const useAppStore = create((set, get) => ({
   dismissToast: (id) => {
     set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) }));
   },
+  clearToasts: () => set({ toasts: [] }),
 
   confirmDialog: null,
   requestConfirm: (dialogCfg) => set({ confirmDialog: dialogCfg }),
@@ -614,6 +616,7 @@ const useAppStore = create((set, get) => ({
   selectProblem: (problem) => {
     _traceReqSeq += 1;
     _runReqSeq += 1;
+    stopConfetti();
     const lang = normalizeLanguage(get().codeLanguage);
     const draftKey = problem?.id ? getDraftStorageKey(problem.id, lang) : '';
     const draft = draftKey ? get().draftCodeById[draftKey] : undefined;
@@ -632,6 +635,7 @@ const useAppStore = create((set, get) => ({
       sandboxResults: null,
       isRunning: false,
       sandboxCode: draft ?? '',
+      toasts: [],
     });
     if (problem?.pattern) {
       get().fetchPatternAnchor(problem.pattern);
@@ -863,6 +867,7 @@ const useAppStore = create((set, get) => ({
 
   selectSqlQuestion: (question) => {
     _sqlReqSeq += 1;
+    stopConfetti();
     const draft = question?.id ? get().draftCodeById[question.id] : undefined;
     if (question?.id) {
       safeWriteJson('cp_last_sql_id', question.id);
@@ -874,6 +879,7 @@ const useAppStore = create((set, get) => ({
       sqlQueryCode: draft ?? generateSqlLevel3Blank(question.starter_query),
       sqlResults: null,
       isSqlRunning: false,
+      toasts: [],
     });
     if (question?.pattern) {
       get().fetchPatternAnchor(question.pattern);

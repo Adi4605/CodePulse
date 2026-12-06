@@ -22,7 +22,7 @@ import {
   STATUS_LABELS,
   SQL_STATUS_BADGE_COLORS as STATUS_COLORS,
 } from '../../utils/constants';
-import { fireConfettiBurst } from '../../utils/confetti';
+import { fireConfettiBurst, stopConfetti } from '../../utils/confetti';
 import {
   BookOpen, Table2, Code2, Play, Loader2, CheckCircle2, XCircle,
   Eye, EyeOff, Lock, Unlock, HelpCircle, Database, Sparkles,
@@ -79,6 +79,7 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
   const savePassingSolution = useAppStore((s) => s.savePassingSolution);
   const userSavedSolutions = useAppStore((s) => s.userSavedSolutions);
   const notify = useAppStore((s) => s.notify);
+  const clearToasts = useAppStore((s) => s.clearToasts);
   const requestConfirm = useAppStore((s) => s.requestConfirm);
   const resetDraftCode = useAppStore((s) => s.resetDraftCode);
   const editorPrefs = useAppStore((s) => s.editorPrefs);
@@ -103,6 +104,7 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
   const transitionLockUntilRef = useRef(0);
   const sqlSplitRef = useRef(null);
   const sqlEditorViewRef = useRef(null);
+  const sqlRunSeqRef = useRef(0);
 
   const sqlCmExtensions = useMemo(() => {
     const fontSize = editorPrefs?.fontSize ?? 13;
@@ -137,6 +139,9 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
       message: 'This clears your current draft query for this challenge and restores Level 3 blank starter.',
       confirmLabel: 'Reset Query',
       onConfirm: () => {
+        sqlRunSeqRef.current += 1;
+        stopConfetti();
+        clearToasts();
         setActiveSqlLevel('level3');
         setActiveSqlHint(null);
         resetDraftCode(selectedSqlQuestion.id, starter);
@@ -219,26 +224,42 @@ function SqlWorkspaceInner({ selectedSqlQuestion }) {
 
   const runSqlWithMode = useCallback(async ({ isSubmit = false } = {}) => {
     if (!selectedSqlQuestion?.id) return;
+    const seq = ++sqlRunSeqRef.current;
+    stopConfetti();
+    clearToasts();
+    setSavedSuccessMsg(false);
     const targetQid = selectedSqlQuestion.id;
     const runSqlText = sqlQueryCode;
     const wasAuthed = Boolean(useAppStore.getState().user);
     setIsSqlResultsMinimized(false);
     const results = await executeSqlQuery(targetQid, runSqlText);
     const curState = useAppStore.getState();
-    if (curState.selectedSqlQuestion?.id !== targetQid || Boolean(curState.user) !== wasAuthed) {
+    if (
+      seq !== sqlRunSeqRef.current ||
+      curState.selectedSqlQuestion?.id !== targetQid ||
+      Boolean(curState.user) !== wasAuthed
+    ) {
       return;
     }
-    if (results?.passed) {
+    if (results?.passed === true && !results?.error) {
       await savePassingSolution(targetQid, runSqlText, 'sql', { submitted: isSubmit });
+      if (seq !== sqlRunSeqRef.current || useAppStore.getState().selectedSqlQuestion?.id !== targetQid) {
+        return;
+      }
       if (isSubmit) {
         await updateSqlQuestionStatus(targetQid, 'mastered');
+        if (seq !== sqlRunSeqRef.current || useAppStore.getState().selectedSqlQuestion?.id !== targetQid) {
+          return;
+        }
         notify('Accepted! SQL challenge marked Solved & saved to Vault.', 'success', 3200);
+        fireConfettiBurst();
       }
       setSavedSuccessMsg(true);
-      fireConfettiBurst();
       setTimeout(() => setSavedSuccessMsg(false), 5000);
+    } else if (isSubmit) {
+      notify('SQL submission failed — check output comparison below.', 'error', 3000);
     }
-  }, [executeSqlQuery, notify, savePassingSolution, selectedSqlQuestion.id, setIsSqlResultsMinimized, sqlQueryCode, updateSqlQuestionStatus]);
+  }, [clearToasts, executeSqlQuery, notify, savePassingSolution, selectedSqlQuestion.id, setIsSqlResultsMinimized, sqlQueryCode, updateSqlQuestionStatus]);
 
   const handleRun = useCallback(() => runSqlWithMode({ isSubmit: false }), [runSqlWithMode]);
   const handleSubmitSql = useCallback(() => runSqlWithMode({ isSubmit: true }), [runSqlWithMode]);

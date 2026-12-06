@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import useAppStore from '../../stores/appStore';
 import CodeMirror from '@uiw/react-codemirror';
 import { python } from '@codemirror/lang-python';
@@ -22,7 +22,7 @@ import {
   getDraftStorageKey,
   getLanguageMeta,
 } from '../../utils/languages';
-import { fireConfettiBurst } from '../../utils/confetti';
+import { fireConfettiBurst, stopConfetti } from '../../utils/confetti';
 import { useResizablePane } from '../../hooks/useResizablePane';
 import PythonQuestionPane from './PythonQuestionPane';
 import PythonTestCasesPane from './PythonTestCasesPane';
@@ -51,6 +51,7 @@ export default function SandboxTab({ onScroll }) {
   const addCustomCaseForProblem = useAppStore((s) => s.addCustomCaseForProblem);
   const removeCustomCaseForProblem = useAppStore((s) => s.removeCustomCaseForProblem);
   const notify = useAppStore((s) => s.notify);
+  const clearToasts = useAppStore((s) => s.clearToasts);
   const requestConfirm = useAppStore((s) => s.requestConfirm);
   const resetDraftCode = useAppStore((s) => s.resetDraftCode);
   const editorPrefs = useAppStore((s) => s.editorPrefs);
@@ -78,9 +79,26 @@ export default function SandboxTab({ onScroll }) {
   const [activeHint, setActiveHint] = useState(null);
   const [peekCount, setPeekCount] = useState(0);
   const [savedSuccessMsg, setSavedSuccessMsg] = useState(false);
-  const [lastRunSummary, setLastRunSummary] = useState(null);
   const [judge0Config, setJudge0Config] = useState(() => loadJudge0Config());
   const [isRunnerModalOpen, setIsRunnerModalOpen] = useState(false);
+  const runSeqRef = useRef(0);
+
+  const runSummary = useMemo(() => {
+    if (!sandboxResults || isRunning) return null;
+    if (sandboxResults.error) {
+      return { passed: false, hasError: true, passedCount: 0, totalCount: 0, isSubmission: Boolean(sandboxResults.isSubmission) };
+    }
+    const list = sandboxResults.results;
+    if (!Array.isArray(list) || list.length === 0) return null;
+    const passedCount = list.filter((r) => r.passed === true).length;
+    return {
+      passed: passedCount === list.length,
+      hasError: false,
+      passedCount,
+      totalCount: list.length,
+      isSubmission: Boolean(sandboxResults.isSubmission),
+    };
+  }, [sandboxResults, isRunning]);
 
   const {
     size: promptPaneWidth,
@@ -148,11 +166,14 @@ export default function SandboxTab({ onScroll }) {
   }, [selectedProblem]);
 
   const handleLanguageChange = (nextLang) => {
+    runSeqRef.current += 1;
+    stopConfetti();
+    clearToasts();
     setActiveHint(null);
     setPeekCount(0);
     setSavedSuccessMsg(false);
-    setLastRunSummary(null);
     setCodeLanguage(nextLang);
+    useAppStore.setState({ sandboxResults: null });
     const nextDraftKey = getDraftStorageKey(selectedProblem?.id, nextLang);
     const hasNextDraft = Boolean(
       nextDraftKey && Object.prototype.hasOwnProperty.call(useAppStore.getState().draftCodeById, nextDraftKey)
@@ -261,6 +282,10 @@ export default function SandboxTab({ onScroll }) {
       setIsRunnerModalOpen(true);
       return;
     }
+    const seq = ++runSeqRef.current;
+    stopConfetti();
+    clearToasts();
+    setSavedSuccessMsg(false);
     const targetProbId = selectedProblem.id;
     const runLang = codeLanguage;
     const runCodeText = code;
@@ -293,6 +318,7 @@ export default function SandboxTab({ onScroll }) {
     );
     const curState = useAppStore.getState();
     if (
+      seq !== runSeqRef.current ||
       curState.selectedProblem?.id !== targetProbId ||
       curState.codeLanguage !== runLang ||
       Boolean(curState.user) !== wasAuthed
@@ -300,15 +326,16 @@ export default function SandboxTab({ onScroll }) {
       return;
     }
     const rawResults = resData?.results;
-    if (rawResults && rawResults.length > 0) {
+    if (!resData?.error && rawResults && rawResults.length > 0) {
       const tagged = rawResults.map((r, i) => ({
         ...r,
+        passed: r.passed === true,
         isHidden: Boolean(allToRun[i]?.isHidden),
       }));
-      const allPass = tagged.every((r) => r.passed);
-      const passedNum = tagged.filter((r) => r.passed).length;
+      const allPass = tagged.length === allToRun.length && tagged.every((r) => r.passed === true);
+      const passedNum = tagged.filter((r) => r.passed === true).length;
       const hiddenTotal = hiddenCases.length;
-      const hiddenPassed = tagged.filter((r) => r.isHidden && r.passed).length;
+      const hiddenPassed = tagged.filter((r) => r.isHidden && r.passed === true).length;
 
       useAppStore.setState({
         sandboxResults: {
@@ -320,15 +347,6 @@ export default function SandboxTab({ onScroll }) {
         },
       });
 
-      setLastRunSummary({
-        passed: allPass,
-        isSubmission: includeHidden,
-        passedCount: passedNum,
-        totalCount: tagged.length,
-        hiddenTotal,
-        hiddenPassed,
-      });
-
       if (allPass) {
         await savePassingSolution(targetProbId, runCodeText, runLang, {
           submitted: includeHidden,
@@ -337,20 +355,28 @@ export default function SandboxTab({ onScroll }) {
           hidden_passed: hiddenPassed,
           hidden_total: hiddenTotal,
         });
+        if (seq !== runSeqRef.current || useAppStore.getState().selectedProblem?.id !== targetProbId) {
+          return;
+        }
         if (includeHidden) {
           await updateProblemStatus(targetProbId, 'mastered');
+          if (seq !== runSeqRef.current || useAppStore.getState().selectedProblem?.id !== targetProbId) {
+            return;
+          }
           notify(
             `Accepted! All ${tagged.length} cases passed${hiddenTotal ? ` (incl. ${hiddenTotal} hidden)` : ''} — Marked Solved!`,
             'success',
             3200
           );
+          fireConfettiBurst();
         }
         setSavedSuccessMsg(true);
-        fireConfettiBurst();
         setTimeout(() => setSavedSuccessMsg(false), 5000);
+      } else if (includeHidden) {
+        notify(`Submission failed: ${passedNum}/${tagged.length} cases passed.`, 'error', 3000);
       }
     }
-  }, [code, codeLanguage, judge0Config, langMeta.execution, langMeta.label, notify, runSandbox, savePassingSolution, selectedProblem, setIsRightPaneMinimized, testCases, updateProblemStatus]);
+  }, [clearToasts, code, codeLanguage, judge0Config, langMeta.execution, langMeta.label, notify, runSandbox, savePassingSolution, selectedProblem, setIsRightPaneMinimized, testCases, updateProblemStatus]);
 
   const handleRunAll = useCallback(() => runCasesBatch({ includeHidden: false }), [runCasesBatch]);
   const handleSubmit = useCallback(() => runCasesBatch({ includeHidden: true }), [runCasesBatch]);
@@ -367,6 +393,10 @@ export default function SandboxTab({ onScroll }) {
       handleRunAll();
       return;
     }
+    const seq = ++runSeqRef.current;
+    stopConfetti();
+    clearToasts();
+    setSavedSuccessMsg(false);
     const targetProbId = selectedProblem.id;
     const runLang = codeLanguage;
     const wasAuthed = Boolean(useAppStore.getState().user);
@@ -382,13 +412,14 @@ export default function SandboxTab({ onScroll }) {
     );
     const curState = useAppStore.getState();
     if (
+      seq !== runSeqRef.current ||
       curState.selectedProblem?.id !== targetProbId ||
       curState.codeLanguage !== runLang ||
       Boolean(curState.user) !== wasAuthed
     ) {
       return;
     }
-  }, [code, codeLanguage, handleRunAll, judge0Config, langMeta.execution, langMeta.label, notify, runSandbox, selectedCaseIdx, selectedProblem, setIsRightPaneMinimized, testCases]);
+  }, [clearToasts, code, codeLanguage, handleRunAll, judge0Config, langMeta.execution, langMeta.label, notify, runSandbox, selectedCaseIdx, selectedProblem, setIsRightPaneMinimized, testCases]);
 
   const handleDryRunCase = useCallback(async (caseIdx = selectedCaseIdx) => {
     if (!selectedProblem) return;
@@ -413,11 +444,14 @@ export default function SandboxTab({ onScroll }) {
       message: `This clears your unsaved ${langMeta.label} edits for this problem and restores the blank starter signature.`,
       confirmLabel: 'Reset Draft',
       onConfirm: () => {
+        runSeqRef.current += 1;
+        stopConfetti();
+        clearToasts();
         setActiveLevel('level3');
         setActiveHint(null);
         setPeekCount(0);
         setSavedSuccessMsg(false);
-        setLastRunSummary(null);
+        useAppStore.setState({ sandboxResults: null });
         resetDraftCode(selectedProblem.id, starter, codeLanguage);
         notify(`${langMeta.shortLabel} draft reset cleanly.`, 'info', 2000);
       },
@@ -574,7 +608,7 @@ export default function SandboxTab({ onScroll }) {
           <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-[#0d1117] text-[#8b949e] border border-[#30363d] hidden sm:inline">
             {selectedProblem.function_name}()
           </span>
-          {lastRunSummary && (
+          {runSummary && (
             <button
               type="button"
               onClick={() => {
@@ -582,21 +616,23 @@ export default function SandboxTab({ onScroll }) {
                 setActiveSideTab('results');
               }}
               className={`px-2.5 py-0.5 rounded text-[11px] font-semibold flex items-center gap-1 border transition-colors ${
-                lastRunSummary.passed
+                runSummary.passed
                   ? 'bg-[#238636]/20 text-[#3fb950] border-[#238636]/40 hover:bg-[#238636]/30'
                   : 'bg-[#da3633]/15 text-[#f85149] border-[#da3633]/40 hover:bg-[#da3633]/25'
               }`}
               title="Open detailed test results"
             >
               <CheckCircle2 size={12} />
-              {lastRunSummary.passed
-                ? (lastRunSummary.isSubmission
-                    ? `Accepted ${lastRunSummary.passedCount}/${lastRunSummary.totalCount} • Solved ✓`
-                    : `Passed ${lastRunSummary.passedCount}/${lastRunSummary.totalCount} Sample Cases`)
-                : `${lastRunSummary.passedCount}/${lastRunSummary.totalCount} Passed`}
+              {runSummary.hasError
+                ? 'Execution Error'
+                : runSummary.passed
+                  ? (runSummary.isSubmission
+                      ? `Accepted ${runSummary.passedCount}/${runSummary.totalCount} • Solved ✓`
+                      : `Passed ${runSummary.passedCount}/${runSummary.totalCount} Sample Cases`)
+                  : `${runSummary.passedCount}/${runSummary.totalCount} Passed`}
             </button>
           )}
-          {savedSuccessMsg && !lastRunSummary && (
+          {savedSuccessMsg && !runSummary && (
             <span className="px-2.5 py-0.5 bg-[#238636]/20 text-[#3fb950] border border-[#238636]/40 rounded text-[11px] font-semibold flex items-center gap-1 animate-pop">
               <CheckCircle2 size={12} className="text-[#3fb950]" />
               Saved to Vault!
