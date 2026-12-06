@@ -25,7 +25,9 @@ KNOWN_TECH_KEYWORDS = [
 ]
 
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-_PHONE_RE = re.compile(r"(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)?\d{3}[\s.-]?\d{4}\b")
+_PHONE_RE = re.compile(
+    r"(?<!\d)(?:\+\d{1,3}[\s.-]?(?:\(?\d{2,5}\)?[\s.-]?\d{3,5}[\s.-]?\d{3,5}|\d{7,12})|\(\d{3}\)[\s.-]?\d{3}[\s.-]?\d{4}|\d{3}[\s.-]\d{3}[\s.-]\d{4})(?!\d)"
+)
 
 
 def extract_text_from_pdf_base64(b64_data: str) -> str:

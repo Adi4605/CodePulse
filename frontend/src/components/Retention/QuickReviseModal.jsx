@@ -41,9 +41,9 @@ export default function QuickReviseModal() {
     if (!query) return allQuestions.slice(0, 15);
     const q = query.toLowerCase();
     return allQuestions.filter(item =>
-      item.title.toLowerCase().includes(q) ||
-      item.pattern?.toLowerCase().includes(q) ||
-      item.topic?.toLowerCase().includes(q) ||
+      (item.title || '').toLowerCase().includes(q) ||
+      (item.pattern || '').toLowerCase().includes(q) ||
+      (item.topic || '').toLowerCase().includes(q) ||
       String(item.lc_number || '').includes(q)
     ).slice(0, 20);
   }, [allQuestions, query]);

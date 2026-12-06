@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { X, Brain, CheckCircle, Eye, Sparkles, StickyNote } from 'lucide-react';
 import useAppStore from '../../stores/appStore';
 import PatternAnchorCard from './PatternAnchorCard';
@@ -18,6 +18,7 @@ export default function FlashRecallModal() {
   const [userThoughts, setUserThoughts] = useState('');
   const [submitted, setSubmitted] = useState(false);
   const [selectedRating, setSelectedRating] = useState(null);
+  const closeTimerRef = useRef(null);
 
   const recallItemId = recallModalItem?.problem_id || recallModalItem?.id;
   const savedNote = recallItemId ? userNotesById[recallItemId]?.content : '';
@@ -31,18 +32,17 @@ export default function FlashRecallModal() {
     }
   }, [isRecallModalOpen, recallModalItem?.pattern, recallItemId, fetchPatternAnchor, fetchUserNote]);
 
+  useEffect(() => () => {
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+  }, []);
+
   if (!isRecallModalOpen || !recallModalItem) return null;
 
   const isSql = recallModalItem.type === 'sql' || recallModalItem.id?.startsWith?.('sql_');
 
   const handleRate = async (score) => {
     setSelectedRating(score);
-    if (score === 'instant') {
-      fireConfettiBurst();
-    } else if (score === 'hesitant') {
-      fireStarBurst();
-    }
-    await submitRecallReview(
+    const ok = await submitRecallReview(
       recallModalItem.problem_id || recallModalItem.id,
       score,
       isSql ? 'sql' : 'python',
@@ -53,8 +53,18 @@ export default function FlashRecallModal() {
         lc_number: recallModalItem.lc_number
       }
     );
+    if (!ok) {
+      setSelectedRating(null);
+      return;
+    }
+    if (score === 'instant') {
+      fireConfettiBurst();
+    } else if (score === 'hesitant') {
+      fireStarBurst();
+    }
     setSubmitted(true);
-    setTimeout(() => {
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = setTimeout(() => {
       closeRecallModal();
     }, 1200);
   };

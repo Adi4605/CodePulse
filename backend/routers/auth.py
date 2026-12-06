@@ -76,20 +76,26 @@ def login(req: LoginRequest, response: Response):
     if not record or not verify_password(req.password, record.get("password_hash", "")):
         raise HTTPException(status_code=401, detail="Invalid username/email or password.")
 
-    user = {k: v for k, v in record.items() if k != "password_hash"}
+    user = {k: v for k, v in record.items() if k not in ("password_hash", "recovery_hash", "token_version")}
     if req.guest_data is not None:
         workspace = db.merge_guest_data(user["id"], req.guest_data.model_dump())
     else:
         workspace = db.get_workspace_state(user["id"]).get("state", {})
 
-    token = create_access_token(user["id"], user["username"])
+    token = create_access_token(user["id"], user["username"], token_version=int(record.get("token_version", 1)))
     _set_auth_cookie(response, token)
     return {"token": token, "user": user, "workspace_state": workspace}
 
 
 @router.post("/auth/logout")
 def logout(response: Response):
-    response.delete_cookie(AUTH_COOKIE_NAME)
+    is_secure = os.environ.get("CODEPULSE_COOKIE_SECURE", "").lower() in ("1", "true", "yes")
+    response.delete_cookie(
+        key=AUTH_COOKIE_NAME,
+        httponly=True,
+        samesite="lax",
+        secure=is_secure,
+    )
     return {"status": "logged_out"}
 
 
@@ -114,12 +120,14 @@ def sync_guest_workspace(req: GuestSyncPayload, user: dict = Depends(get_require
 
 
 @router.post("/auth/password")
-def change_password(req: ChangePasswordRequest, user: dict = Depends(get_required_user)):
+def change_password(req: ChangePasswordRequest, response: Response, user: dict = Depends(get_required_user)):
     full = db.get_user_for_login(user["username"])
     if not full or not verify_password(req.current_password, full.get("password_hash", "")):
         raise HTTPException(status_code=400, detail="Current password is incorrect.")
-    db.update_user_password(user["id"], hash_password(req.new_password))
-    return {"status": "password_updated"}
+    new_tv = db.update_user_password(user["id"], hash_password(req.new_password))
+    fresh_token = create_access_token(user["id"], user["username"], token_version=new_tv)
+    _set_auth_cookie(response, fresh_token)
+    return {"status": "password_updated", "token": fresh_token}
 
 
 @router.post("/auth/recovery-key")

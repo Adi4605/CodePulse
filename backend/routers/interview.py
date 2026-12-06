@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import random
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -31,7 +32,7 @@ from models import (
     ResumeParseRequest,
 )
 from rate_limit import rate_limit
-from resume_parser import analyze_resume_text, extract_text_from_pdf_base64
+from resume_parser import analyze_resume_text, extract_text_from_pdf_base64, redact_sensitive_pii
 from seed_data.pattern_anchors import PATTERN_ANCHORS
 from seed_data.sql_curriculum import SQL_CURRICULUM
 
@@ -43,8 +44,8 @@ def _uid(user: dict | None) -> str | None:
 
 
 def _pick_matched_problem(target_role: str, resume_text: str, user_id: str | None) -> dict[str, Any]:
-    role_lower = f"{target_role} {resume_text[:400]}".lower()
-    if "data" in role_lower or "sql" in role_lower or "analyst" in role_lower:
+    # Match SQL track on explicit SQL/data/analyst roles (never on SWE resumes mentioning "Data Structures")
+    if re.search(r"\b(sql|analyst|analytics|data\s+analyst|data\s+engineer|data\s+scientist|database|dba)\b", target_role or "", re.IGNORECASE):
         prog = db.get_sql_progress_map(user_id=user_id)
         pool = [q for q in SQL_CURRICULUM if prog.get(q["id"]) != "mastered"] or SQL_CURRICULUM
         chosen = random.choice(pool[:15])
@@ -150,7 +151,7 @@ def start_interview(
     user: dict | None = Depends(get_optional_user),
 ):
     uid = _uid(user)
-    resume_text = (req.resume_text or "").strip()
+    resume_text = redact_sensitive_pii(req.resume_text or "") if (req.resume_text or "").strip() else ""
     skills = list(req.resume_skills or [])
 
     if not resume_text and uid:
@@ -230,6 +231,49 @@ def start_interview(
     return {"interview": session_obj}
 
 
+def _load_or_validate_session(uid: str | None, interview_id: str | None, ephemeral_session: dict | None) -> dict[str, Any]:
+    session_obj = None
+    if uid and interview_id:
+        session_obj = db.get_mock_interview(uid, interview_id)
+    if session_obj is None and isinstance(ephemeral_session, dict):
+        session_obj = dict(ephemeral_session)
+        # Prevent cross-user IDOR when persisting migrated/ephemeral sessions under a signed-in user
+        eph_id = str(session_obj.get("id") or "")
+        if uid and (not eph_id or _session_id_taken_by_other(eph_id, uid)):
+            session_obj["id"] = f"iv_{uuid.uuid4().hex[:12]}"
+        elif not eph_id:
+            session_obj["id"] = f"iv_{uuid.uuid4().hex[:12]}"
+
+    if not session_obj:
+        raise HTTPException(status_code=404, detail="Interview session not found. Please start a new interview.")
+
+    raw_msgs = session_obj.get("messages")
+    if raw_msgs is None:
+        raw_msgs = []
+    if not isinstance(raw_msgs, list):
+        raise HTTPException(status_code=400, detail="Invalid interview transcript payload.")
+    clean_msgs: list[dict[str, Any]] = []
+    for m in raw_msgs:
+        if isinstance(m, dict) and m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str):
+            clean_msgs.append({"role": m["role"], "content": m["content"], "timestamp": m.get("timestamp", "")})
+    session_obj["messages"] = clean_msgs
+    try:
+        session_obj["max_turns"] = max(1, min(12, int(session_obj.get("max_turns") or 6)))
+        session_obj["turn_count"] = max(0, int(session_obj.get("turn_count") or 0))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid interview session turn metadata.")
+    return session_obj
+
+
+def _session_id_taken_by_other(interview_id: str, uid: str) -> bool:
+    conn = db._connect()
+    try:
+        row = conn.execute("SELECT user_id FROM mock_interviews WHERE id = ?", (interview_id,)).fetchone()
+        return row is not None and row["user_id"] != uid
+    finally:
+        conn.close()
+
+
 @router.post("/turn", dependencies=[Depends(rate_limit("llm_interview", 45, 60))])
 def send_interview_turn(
     req: InterviewTurnRequest,
@@ -237,14 +281,12 @@ def send_interview_turn(
     user: dict | None = Depends(get_optional_user),
 ):
     uid = _uid(user)
-    session_obj = None
-    if uid and req.interview_id:
-        session_obj = db.get_mock_interview(uid, req.interview_id)
-    if session_obj is None and req.ephemeral_session:
-        session_obj = dict(req.ephemeral_session)
+    session_obj = _load_or_validate_session(uid, req.interview_id, req.ephemeral_session)
 
-    if not session_obj:
-        raise HTTPException(status_code=404, detail="Interview session not found. Please start a new interview.")
+    if session_obj.get("status") == "completed" or session_obj.get("scorecard"):
+        raise HTTPException(status_code=400, detail="This interview is already completed. Start a new session to continue.")
+    if int(session_obj.get("turn_count", 0)) >= int(session_obj.get("max_turns", 6)):
+        raise HTTPException(status_code=400, detail="All planned interview turns are complete. Click 'Finish & Generate Scorecard'.")
 
     try:
         prov, model, key, resolved_url = resolve_credentials(
@@ -313,14 +355,7 @@ def finish_interview(
     user: dict | None = Depends(get_optional_user),
 ):
     uid = _uid(user)
-    session_obj = None
-    if uid and req.interview_id:
-        session_obj = db.get_mock_interview(uid, req.interview_id)
-    if session_obj is None and req.ephemeral_session:
-        session_obj = dict(req.ephemeral_session)
-
-    if not session_obj:
-        raise HTTPException(status_code=404, detail="Interview session not found.")
+    session_obj = _load_or_validate_session(uid, req.interview_id, req.ephemeral_session)
 
     messages = session_obj.get("messages") or []
     if sum(1 for m in messages if m.get("role") == "user") == 0:

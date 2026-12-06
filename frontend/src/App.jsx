@@ -34,9 +34,6 @@ export default function App() {
   const setMode = useAppStore((s) => s.setMode);
   const days = useAppStore((s) => s.days);
   const sqlPhases = useAppStore((s) => s.sqlPhases);
-  const fetchDays = useAppStore((s) => s.fetchDays);
-  const fetchSqlCurriculum = useAppStore((s) => s.fetchSqlCurriculum);
-  const fetchDueReviews = useAppStore((s) => s.fetchDueReviews);
   const selectedProblem = useAppStore((s) => s.selectedProblem);
   const selectedSqlQuestion = useAppStore((s) => s.selectedSqlQuestion);
   const showAddModal = useAppStore((s) => s.showAddModal);
@@ -82,10 +79,7 @@ export default function App() {
 
   useEffect(() => {
     fetchMe();
-    fetchDays();
-    fetchSqlCurriculum();
-    fetchDueReviews();
-  }, [fetchMe, fetchDays, fetchSqlCurriculum, fetchDueReviews]);
+  }, [fetchMe]);
 
   // Global shortcuts: Ctrl+K Quick Revise, Alt+Z Focus Mode, '?' Shortcuts guide, Esc exit Focus/Drawer
   useEffect(() => {
@@ -153,15 +147,17 @@ export default function App() {
       {!isFocusMode && (
         <header className="min-h-13 py-1.5 bg-[#161b22] border-b border-[#30363d] flex items-center justify-between px-3 md:px-5 flex-shrink-0 z-20 flex-wrap gap-2">
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setIsMobileDrawerOpen(true)}
-              aria-label="Open curriculum navigation"
-              className="lg:hidden p-1.5 rounded-md bg-[#21262d] hover:bg-[#30363d] text-[#c9d1d9] border border-[#30363d]"
-              title="Open Curriculum Menu"
-            >
-              <Menu size={15} />
-            </button>
+            {mode !== 'interview' && (
+              <button
+                type="button"
+                onClick={() => setIsMobileDrawerOpen(true)}
+                aria-label="Open curriculum navigation"
+                className="lg:hidden p-1.5 rounded-md bg-[#21262d] hover:bg-[#30363d] text-[#c9d1d9] border border-[#30363d]"
+                title="Open Curriculum Menu"
+              >
+                <Menu size={15} />
+              </button>
+            )}
 
             <button
               type="button"
@@ -355,7 +351,7 @@ export default function App() {
         )}
 
         {/* Responsive Slide-Over Drawer for < 1024px viewports */}
-        {isMobileDrawerOpen && !isFocusMode && (
+        {isMobileDrawerOpen && !isFocusMode && mode !== 'interview' && (
           <div
             role="dialog"
             aria-modal="true"

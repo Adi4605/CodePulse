@@ -8,13 +8,36 @@ import {
   getAuthToken, setAuthToken, setUnauthorizedHandler
 } from '../api/client';
 import { generateSqlLevel3Blank } from '../utils/fadedCodeGenerator';
+import { extractApiError } from '../utils/errorMessage';
 
 const GUEST_PY_PROGRESS_KEY = 'cp_guest_py_progress_v1';
 const GUEST_SQL_PROGRESS_KEY = 'cp_guest_sql_progress_v1';
 const GUEST_NOTES_KEY = 'cp_guest_notes_v1';
 const GUEST_SOLUTIONS_KEY = 'cp_guest_solutions_v1';
+const DIRTY_SYNC_KEY = 'cp_dirty_sync_v1';
 
 let _workspaceSyncTimer = null;
+let _traceReqSeq = 0;
+let _runReqSeq = 0;
+let _sqlReqSeq = 0;
+
+function clearLocalSessionArtifacts() {
+  try {
+    [
+      'cp_drafts_v1',
+      'cp_custom_cases_v1',
+      'cp_last_problem_id',
+      'cp_last_sql_id',
+      GUEST_PY_PROGRESS_KEY,
+      GUEST_SQL_PROGRESS_KEY,
+      GUEST_NOTES_KEY,
+      GUEST_SOLUTIONS_KEY,
+      DIRTY_SYNC_KEY,
+    ].forEach((k) => window.localStorage.removeItem(k));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function buildGuestSyncPayload(state) {
   const guestNotesMap = safeReadJson(GUEST_NOTES_KEY, {});
@@ -32,10 +55,36 @@ function buildGuestSyncPayload(state) {
     python_progress: safeReadJson(GUEST_PY_PROGRESS_KEY, {}),
     sql_progress: safeReadJson(GUEST_SQL_PROGRESS_KEY, {}),
     notes: flatNotes,
+    solutions: safeReadJson(GUEST_SOLUTIONS_KEY, {}),
   };
 }
 
+function markDirtySync() {
+  try {
+    window.localStorage.setItem(DIRTY_SYNC_KEY, '1');
+  } catch {
+    // ignore
+  }
+}
+
+function clearDirtySync() {
+  try {
+    window.localStorage.removeItem(DIRTY_SYNC_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function hasDirtySync() {
+  try {
+    return window.localStorage.getItem(DIRTY_SYNC_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 function scheduleServerWorkspaceSync(get) {
+  markDirtySync();
   if (!get().user) return;
   if (_workspaceSyncTimer) clearTimeout(_workspaceSyncTimer);
   _workspaceSyncTimer = setTimeout(async () => {
@@ -50,6 +99,7 @@ function scheduleServerWorkspaceSync(get) {
         last_sql_id: state.lastSqlId,
         mode: state.mode,
       });
+      clearDirtySync();
     } catch (err) {
       console.error('Background workspace sync failed:', err);
     }
@@ -115,22 +165,27 @@ const useAppStore = create((set, get) => ({
 
   applySyncedWorkspace: (wsState) => {
     if (!wsState || typeof wsState !== 'object') return;
+    const preferLocal = hasDirtySync();
     const updates = {};
     if (wsState.drafts && typeof wsState.drafts === 'object') {
-      const mergedDrafts = { ...get().draftCodeById, ...wsState.drafts };
+      const mergedDrafts = preferLocal
+        ? { ...wsState.drafts, ...get().draftCodeById }
+        : { ...get().draftCodeById, ...wsState.drafts };
       safeWriteJson('cp_drafts_v1', mergedDrafts);
       updates.draftCodeById = mergedDrafts;
       const selPy = get().selectedProblem;
-      if (selPy?.id && mergedDrafts[selPy.id]) {
+      if (selPy?.id && mergedDrafts[selPy.id] !== undefined) {
         updates.sandboxCode = mergedDrafts[selPy.id];
       }
       const selSql = get().selectedSqlQuestion;
-      if (selSql?.id && mergedDrafts[selSql.id]) {
+      if (selSql?.id && mergedDrafts[selSql.id] !== undefined) {
         updates.sqlQueryCode = mergedDrafts[selSql.id];
       }
     }
     if (wsState.custom_cases && typeof wsState.custom_cases === 'object') {
-      const mergedCases = { ...get().customCasesById, ...wsState.custom_cases };
+      const mergedCases = preferLocal
+        ? { ...wsState.custom_cases, ...get().customCasesById }
+        : { ...get().customCasesById, ...wsState.custom_cases };
       safeWriteJson('cp_custom_cases_v1', mergedCases);
       updates.customCasesById = mergedCases;
     }
@@ -154,6 +209,9 @@ const useAppStore = create((set, get) => ({
     if (Object.keys(updates).length > 0) {
       set(updates);
     }
+    if (preferLocal) {
+      scheduleServerWorkspaceSync(get);
+    }
     if (wsState.last_merge_conflicts > 0) {
       get().notify(
         `${wsState.last_merge_conflicts} draft(s) already existed in your cloud account and were preserved.`,
@@ -173,9 +231,11 @@ const useAppStore = create((set, get) => ({
       } else {
         if (getAuthToken()) setAuthToken('');
         set({ user: null, authChecked: true });
+        await Promise.all([get().fetchDays(), get().fetchSqlCurriculum(), get().fetchDueReviews()]);
       }
     } catch {
       set({ user: null, authChecked: true });
+      await Promise.all([get().fetchDays(), get().fetchSqlCurriculum()]);
     }
   },
 
@@ -184,6 +244,7 @@ const useAppStore = create((set, get) => ({
     const res = await loginAccount({ identifier, password, guest_data });
     const { token, user, workspace_state } = res.data;
     setAuthToken(token);
+    clearDirtySync();
     set({ user, authChecked: true, isAuthModalOpen: false });
     get().applySyncedWorkspace(workspace_state);
     await Promise.all([get().fetchDays(), get().fetchSqlCurriculum(), get().fetchDueReviews()]);
@@ -212,33 +273,61 @@ const useAppStore = create((set, get) => ({
     });
     const { token, user, workspace_state } = res.data;
     setAuthToken(token);
+    clearDirtySync();
     set({ user, authChecked: true, isAuthModalOpen: false });
     get().applySyncedWorkspace(workspace_state);
     await Promise.all([get().fetchDays(), get().fetchSqlCurriculum(), get().fetchDueReviews()]);
+    const selPy = get().selectedProblem;
+    const selSql = get().selectedSqlQuestion;
+    if (selPy?.id) {
+      get().fetchUserNote(selPy.id);
+      get().fetchUserSolution(selPy.id);
+    }
+    if (selSql?.id) {
+      get().fetchUserNote(selSql.id);
+      get().fetchUserSolution(selSql.id);
+    }
     get().notify(`Account created for @${user.username}! All progress & notes synced.`, 'success', 3200);
     return user;
   },
 
   logoutUser: async () => {
+    if (_workspaceSyncTimer) {
+      clearTimeout(_workspaceSyncTimer);
+      _workspaceSyncTimer = null;
+    }
     try {
       await logoutAccount();
     } catch {
       // Ignore network logout error
     }
     setAuthToken('');
+    clearLocalSessionArtifacts();
     set({
       user: null,
       dueReviews: [],
       retentionStats: { total_reviewed: 0, due_count: 0, mastered_count: 0, retention_rate: 100 },
       userSavedSolutions: {},
       userNotesById: {},
+      draftCodeById: {},
+      customCasesById: {},
+      selectedProblem: null,
+      selectedSqlQuestion: null,
+      lastProblemId: null,
+      lastSqlId: null,
+      sandboxCode: '',
+      sqlQueryCode: '',
+      sandboxResults: null,
+      traceResult: null,
+      sqlResults: null,
+      isPlaying: false,
       activeInterview: null,
       interviewResume: null,
       interviewHistory: [],
       isAuthModalOpen: false,
     });
     await Promise.all([get().fetchDays(), get().fetchSqlCurriculum()]);
-    get().notify('Signed out. Practicing in local guest mode.', 'info', 2500);
+    get().notify('Signed out. Practicing in fresh guest mode.', 'info', 2500);
   },
 
   // Mode: 'python' | 'sql' | 'interview'
@@ -337,6 +426,7 @@ const useAppStore = create((set, get) => ({
   selectedProblem: null,
   activeTab: 'sandbox', // 'sandbox' | 'dryrun' | 'explain'
   traceResult: null,
+  activeTraceCaseIdx: 0,
   isTracing: false,
   currentStep: 0,
   isPlaying: false,
@@ -367,7 +457,9 @@ const useAppStore = create((set, get) => ({
   },
 
   selectProblem: (problem) => {
-    const draft = problem?.id ? get().draftCodeById[problem.id] : '';
+    _traceReqSeq += 1;
+    _runReqSeq += 1;
+    const draft = problem?.id ? get().draftCodeById[problem.id] : undefined;
     if (problem?.id) {
       safeWriteJson('cp_last_problem_id', problem.id);
     }
@@ -376,10 +468,13 @@ const useAppStore = create((set, get) => ({
       lastProblemId: problem?.id || get().lastProblemId,
       activeTab: 'sandbox',
       traceResult: null,
+      activeTraceCaseIdx: 0,
+      isTracing: false,
       currentStep: 0,
       isPlaying: false,
       sandboxResults: null,
-      sandboxCode: draft || '',
+      isRunning: false,
+      sandboxCode: draft ?? '',
     });
     if (problem?.pattern) {
       get().fetchPatternAnchor(problem.pattern);
@@ -401,7 +496,9 @@ const useAppStore = create((set, get) => ({
   },
 
   runTrace: async (problemId, testCaseIndex, customInput, customCode) => {
-    set({ isTracing: true, traceResult: null, currentStep: 0, isPlaying: false });
+    const reqId = ++_traceReqSeq;
+    const caseIdx = typeof testCaseIndex === 'number' ? testCaseIndex : 0;
+    set({ isTracing: true, traceResult: null, currentStep: 0, isPlaying: false, activeTraceCaseIdx: caseIdx });
     try {
       const res = await traceRun({
         problem_id: problemId,
@@ -409,10 +506,12 @@ const useAppStore = create((set, get) => ({
         custom_input: customInput,
         custom_code: customCode,
       });
+      if (reqId !== _traceReqSeq || get().selectedProblem?.id !== problemId) return res.data;
       set({ traceResult: res.data, isTracing: false, currentStep: 0 });
       return res.data;
     } catch (e) {
-      const errData = { error: e.response?.data?.detail || 'Trace failed' };
+      const errData = { error: extractApiError(e, 'Trace failed') };
+      if (reqId !== _traceReqSeq || get().selectedProblem?.id !== problemId) return errData;
       set({ isTracing: false, traceResult: errData });
       return errData;
     }
@@ -444,19 +543,22 @@ const useAppStore = create((set, get) => ({
       }
       return true;
     } catch (err) {
-      get().notify(err.response?.data?.detail || 'Failed to update problem status.', 'error');
+      get().notify(extractApiError(err, 'Failed to update problem status.'), 'error');
       return false;
     }
   },
 
   runSandbox: async (code, functionName, testCases, problemId = null) => {
+    const reqId = ++_runReqSeq;
     set({ isRunning: true, sandboxResults: null });
     try {
       const res = await runCode({ code, function_name: functionName, test_cases: testCases, problem_id: problemId });
+      if (reqId !== _runReqSeq || (problemId && get().selectedProblem?.id !== problemId)) return res.data;
       set({ sandboxResults: res.data, isRunning: false });
       return res.data;
     } catch (e) {
-      const errData = { error: e.response?.data?.detail || 'Run failed' };
+      const errData = { error: extractApiError(e, 'Run failed') };
+      if (reqId !== _runReqSeq || (problemId && get().selectedProblem?.id !== problemId)) return errData;
       set({ sandboxResults: errData, isRunning: false });
       return errData;
     }
@@ -506,7 +608,8 @@ const useAppStore = create((set, get) => ({
   },
 
   selectSqlQuestion: (question) => {
-    const draft = question?.id ? get().draftCodeById[question.id] : '';
+    _sqlReqSeq += 1;
+    const draft = question?.id ? get().draftCodeById[question.id] : undefined;
     if (question?.id) {
       safeWriteJson('cp_last_sql_id', question.id);
     }
@@ -514,8 +617,9 @@ const useAppStore = create((set, get) => ({
       selectedSqlQuestion: question,
       lastSqlId: question?.id || get().lastSqlId,
       sqlActiveTab: 'explain',
-      sqlQueryCode: draft || generateSqlLevel3Blank(question.starter_query),
+      sqlQueryCode: draft ?? generateSqlLevel3Blank(question.starter_query),
       sqlResults: null,
+      isSqlRunning: false,
     });
     if (question?.pattern) {
       get().fetchPatternAnchor(question.pattern);
@@ -535,13 +639,16 @@ const useAppStore = create((set, get) => ({
   },
 
   executeSqlQuery: async (questionId, query) => {
+    const reqId = ++_sqlReqSeq;
     set({ isSqlRunning: true, sqlResults: null });
     try {
       const res = await runSqlQuery({ question_id: questionId, query });
+      if (reqId !== _sqlReqSeq || get().selectedSqlQuestion?.id !== questionId) return res.data;
       set({ sqlResults: res.data, isSqlRunning: false });
       return res.data;
     } catch (err) {
-      const errData = { error: err.response?.data?.detail || err.message, passed: false };
+      const errData = { error: extractApiError(err, 'SQL execution failed.'), passed: false };
+      if (reqId !== _sqlReqSeq || get().selectedSqlQuestion?.id !== questionId) return errData;
       set({ sqlResults: errData, isSqlRunning: false });
       return errData;
     }
@@ -573,7 +680,7 @@ const useAppStore = create((set, get) => ({
       }
       return true;
     } catch (err) {
-      get().notify(err.response?.data?.detail || 'Failed to update SQL question status.', 'error');
+      get().notify(extractApiError(err, 'Failed to update SQL question status.'), 'error');
       return false;
     }
   },
@@ -589,6 +696,7 @@ const useAppStore = create((set, get) => ({
   isQuizModalOpen: false,
   quizSprint: [],
   isQuizLoading: false,
+  quizError: '',
 
   fetchDueReviews: async () => {
     try {
@@ -601,6 +709,7 @@ const useAppStore = create((set, get) => ({
 
   fetchPatternAnchor: async (patternName) => {
     if (!patternName) return;
+    set({ activeAnchor: null });
     try {
       const res = await getPatternAnchor(patternName);
       set({ activeAnchor: res.data });
@@ -611,11 +720,10 @@ const useAppStore = create((set, get) => ({
 
   submitRecallReview: async (problemId, score, type = 'python', meta = {}) => {
     if (!get().user) {
-      if (score === 'instant') {
-        if (type === 'python') await get().updateProblemStatus(problemId, 'mastered');
-        else if (type === 'sql') await get().updateSqlQuestionStatus(problemId, 'mastered');
-      }
-      get().notify('Recorded locally. Sign in to sync spaced-repetition schedule across devices.', 'info', 2600);
+      const nextStatus = score === 'instant' ? 'mastered' : 'needs_review';
+      if (type === 'python') await get().updateProblemStatus(problemId, nextStatus);
+      else if (type === 'sql') await get().updateSqlQuestionStatus(problemId, nextStatus);
+      get().notify('Saved locally. Sign in to sync spaced-repetition reminders across devices.', 'info', 2600);
       return true;
     }
     try {
@@ -631,7 +739,7 @@ const useAppStore = create((set, get) => ({
       return true;
     } catch (err) {
       console.error('Failed to record recall review:', err);
-      get().notify('Could not save recall review.', 'error');
+      get().notify(extractApiError(err, 'Could not save recall review.'), 'error');
       return false;
     }
   },
@@ -640,14 +748,15 @@ const useAppStore = create((set, get) => ({
   closeRecallModal: () => set({ isRecallModalOpen: false, recallModalItem: null }),
 
   openQuizModal: async () => {
-    set({ isQuizModalOpen: true, isQuizLoading: true, quizSprint: [] });
+    set({ isQuizModalOpen: true, isQuizLoading: true, quizSprint: [], quizError: '' });
     try {
       const res = await getQuizSprint();
-      set({ quizSprint: res.data, isQuizLoading: false });
+      set({ quizSprint: res.data || [], isQuizLoading: false, quizError: '' });
     } catch (err) {
       console.error('Failed to fetch quiz sprint:', err);
-      set({ isQuizLoading: false });
-      get().notify('Failed to load Pattern Sprint quiz.', 'error');
+      const msg = extractApiError(err, 'Failed to load Pattern Sprint quiz.');
+      set({ isQuizLoading: false, quizError: msg });
+      get().notify(msg, 'error');
     }
   },
 
@@ -848,7 +957,30 @@ const useAppStore = create((set, get) => ({
 setUnauthorizedHandler(() => {
   const state = useAppStore.getState();
   if (state.user) {
-    useAppStore.setState({ user: null, authChecked: true });
+    if (_workspaceSyncTimer) {
+      clearTimeout(_workspaceSyncTimer);
+      _workspaceSyncTimer = null;
+    }
+    clearLocalSessionArtifacts();
+    useAppStore.setState({
+      user: null,
+      authChecked: true,
+      dueReviews: [],
+      retentionStats: { total_reviewed: 0, due_count: 0, mastered_count: 0, retention_rate: 100 },
+      userSavedSolutions: {},
+      userNotesById: {},
+      draftCodeById: {},
+      customCasesById: {},
+      selectedProblem: null,
+      selectedSqlQuestion: null,
+      lastProblemId: null,
+      lastSqlId: null,
+      sandboxCode: '',
+      sqlQueryCode: '',
+      interviewHistory: [],
+    });
+    state.fetchDays();
+    state.fetchSqlCurriculum();
     state.notify('Your session expired. Please sign in again to keep syncing.', 'warning', 4500);
     state.openAuthModal('login');
   }

@@ -480,6 +480,129 @@ class BackendCoreTests(unittest.TestCase):
         self.assertEqual(c_mod, "meta-llama/Llama-3.3-70B-Instruct-Turbo")
         self.assertEqual(c_url, "https://api.together.xyz/v1/chat/completions")
 
+    def test_security_sandbox_sql_and_audit_fixes(self):
+        import json
+        import os
+        import uuid
+        from fastapi import HTTPException, Response
+        from auth import get_optional_user
+        from helpers import TreeNode
+        from models import LoginRequest, RegisterRequest
+        from resume_parser import analyze_resume_text
+        from routers import auth as auth_router, interview as interview_router
+        import llm_client
+
+        # 1. Sandbox strips server secrets, handles inf/nan + top-level print, prevents True==1, handles TreeNode cycles
+        old_sec = os.environ.get("CODEPULSE_SECRET_KEY")
+        os.environ["CODEPULSE_SECRET_KEY"] = "super_secret_should_not_leak"
+        try:
+            code_inf = "print('top level print!')\ndef f():\n    x = float('inf')\n    return x\n"
+            steps, out, stdout, err = run_trace(code_inf, "f", {})
+            self.assertIsNone(err)
+            self.assertEqual(out, "Infinity")
+            self.assertIn("top level print!", stdout)
+            self.assertTrue(len(steps) >= 1)
+
+            res_bool = run_batch(
+                "def check():\n    return True\n",
+                "check",
+                [{"label": "b1", "input": {}, "expected": 1}],
+            )
+            self.assertFalse(res_bool[0]["passed"])
+        finally:
+            if old_sec is None:
+                os.environ.pop("CODEPULSE_SECRET_KEY", None)
+            else:
+                os.environ["CODEPULSE_SECRET_KEY"] = old_sec
+
+        n1 = TreeNode(1)
+        n2 = TreeNode(2)
+        n1.left = n2
+        n2.left = n1
+        self.assertEqual(normalize_output(n1), [1, 2])
+
+        # 2. SSRF blocks CGNAT 100.64.0.1
+        with self.assertRaises(ValueError):
+            llm_client.resolve_credentials("custom", "m", "sk-custom-key-12345", "https://100.64.0.1/v1")
+
+        # 3. Resume parser keeps dates & scale numbers while redacting actual phone numbers
+        res_p = analyze_resume_text(
+            "Backend Engineer 2020-2024 handling 1500000 req/day. Built Data Structures library. Tel: +1-555-234-5678"
+        )
+        self.assertIn("2020-2024", res_p["sanitized_text"])
+        self.assertIn("1500000", res_p["sanitized_text"])
+        self.assertIn("[PHONE_REDACTED]", res_p["sanitized_text"])
+
+        # "Data Structures" in SWE resume must match Python track, not SQL
+        matched = interview_router._pick_matched_problem(
+            "Backend / SDE-1", "Skills: Python, Data Structures, Algorithms, Redis", None
+        )
+        self.assertEqual(matched["track"], "python")
+
+        # 4. Login never leaks recovery_hash & password reset invalidates prior JWTs via token_version
+        uname = f"sec_{uuid.uuid4().hex[:8]}"
+        reg = auth_router.register(
+            RegisterRequest(username=uname, email=f"{uname}@example.com", password="Password123!"),
+            Response(),
+        )
+        uid = reg["user"]["id"]
+        try:
+            old_tok = reg["token"]
+            self.assertIsNotNone(get_optional_user(authorization=f"Bearer {old_tok}"))
+            rec_key = auth_router.generate_recovery_key(user=reg["user"])["recovery_key"]
+            login_resp = auth_router.login(LoginRequest(identifier=uname, password="Password123!"), Response())
+            self.assertNotIn("recovery_hash", login_resp["user"])
+            self.assertNotIn("password_hash", login_resp["user"])
+            self.assertNotIn("token_version", login_resp["user"])
+
+            from models import ResetPasswordRequest
+            auth_router.reset_password_with_recovery(
+                ResetPasswordRequest(identifier=uname, recovery_key=rec_key, new_password="NewPassword456!")
+            )
+            self.assertIsNone(get_optional_user(authorization=f"Bearer {old_tok}"))
+
+            # Cross-user interview IDOR blocked
+            iv = db.save_mock_interview(uid, {"target_role": "SDE-1", "status": "active", "messages": []})
+            with self.assertRaises(PermissionError):
+                db.save_mock_interview("other_user_id_999", {"id": iv["id"], "target_role": "Hacked"})
+        finally:
+            conn = db._connect()
+            try:
+                conn.execute("DELETE FROM mock_interviews WHERE user_id = ?", (uid,))
+                conn.execute("DELETE FROM users WHERE id = ?", (uid,))
+                conn.commit()
+            finally:
+                conn.close()
+
+        # 5. SQL comments with apostrophes, ZEROBLOB block, Inf result, ReDoS guard, & window ORDER BY
+        sql_comment = "-- user's daily report\nSELECT LEFT('abcdef', 3) AS s;"
+        res_c = run_sql_query(sql_comment)
+        self.assertIsNone(res_c["error"])
+        self.assertEqual(res_c["user_rows"], [["abc"]])
+
+        res_inf = run_sql_query("SELECT 1e999 AS huge;")
+        self.assertIsNone(res_inf["error"])
+        self.assertEqual(res_inf["user_rows"], [["Infinity"]])
+        json.dumps(res_inf, allow_nan=False)
+
+        res_z = run_sql_query("SELECT ZEROBLOB(1000000);")
+        self.assertIsNotNone(res_z["error"])
+
+        res_redos = run_sql_query("SELECT REGEXP_MATCH('aaaaaaaaaaaaaaaaaaaa!', '(a+)+b');")
+        self.assertIsNotNone(res_redos["error"])
+
+        # Window ORDER BY without top-level ORDER BY allows unordered comparison
+        self.assertFalse(
+            __import__("sql_runner")._has_top_level_order_by(
+                "SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS rn FROM products;"
+            )
+        )
+        self.assertTrue(
+            __import__("sql_runner")._has_top_level_order_by(
+                "SELECT id FROM products ORDER BY id DESC;"
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1,20 +1,33 @@
-import { useEffect } from 'react';
+import { useEffect, useId } from 'react';
+
+const OPEN_MODAL_STACK = [];
 
 /**
- * Accessible modal wrapper providing Escape-key closing, backdrop click closing, and dialog ARIA attributes.
+ * Accessible modal wrapper providing stack-aware Escape-key closing (topmost only),
+ * backdrop click closing, and dialog ARIA attributes.
  */
 export default function Modal({ isOpen = true, onClose, labelledBy, children, zIndex = 'z-50' }) {
+  const modalId = useId();
+
   useEffect(() => {
-    if (!isOpen || !onClose) return;
+    if (!isOpen || !onClose) return undefined;
+    OPEN_MODAL_STACK.push(modalId);
+
     const handleKey = (e) => {
       if (e.key === 'Escape') {
+        if (OPEN_MODAL_STACK[OPEN_MODAL_STACK.length - 1] !== modalId) return;
         e.preventDefault();
+        e.stopPropagation();
         onClose();
       }
     };
     window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [isOpen, onClose]);
+    return () => {
+      const idx = OPEN_MODAL_STACK.lastIndexOf(modalId);
+      if (idx !== -1) OPEN_MODAL_STACK.splice(idx, 1);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [isOpen, onClose, modalId]);
 
   if (!isOpen) return null;
 

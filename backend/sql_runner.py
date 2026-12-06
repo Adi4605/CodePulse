@@ -415,12 +415,52 @@ def register_custom_functions(conn: sqlite3.Connection, session_now: str) -> Non
     conn.create_function("UCASE", 1, lambda s: str(s).upper() if s is not None else None)
     conn.create_function("LCASE", 1, lambda s: str(s).lower() if s is not None else None)
     conn.create_function("INITCAP", 1, lambda s: str(s).title() if s is not None else None)
-    conn.create_function("LPAD", 2, lambda s, n: str(s).rjust(min(10000, max(0, int(n))), " ") if s is not None else None)
-    conn.create_function("LPAD", 3, lambda s, n, p: str(s).rjust(min(10000, max(0, int(n))), str(p or " ")[0]) if s is not None else None)
-    conn.create_function("RPAD", 2, lambda s, n: str(s).ljust(min(10000, max(0, int(n))), " ") if s is not None else None)
-    conn.create_function("RPAD", 3, lambda s, n, p: str(s).ljust(min(10000, max(0, int(n))), str(p or " ")[0]) if s is not None else None)
-    conn.create_function("STR_LEFT", 2, lambda s, n: str(s)[:max(0, int(n))] if s is not None else None)
-    conn.create_function("STR_RIGHT", 2, lambda s, n: (str(s)[-int(n):] if int(n) > 0 else "") if s is not None else None)
+    def _safe_int(x: Any, default: int | None = None) -> int | None:
+        if x is None:
+            return default
+        try:
+            return int(x)
+        except (TypeError, ValueError):
+            return default
+
+    def _safe_float(x: Any) -> float | None:
+        if x is None:
+            return None
+        try:
+            return float(x)
+        except (TypeError, ValueError):
+            return None
+
+    conn.create_function(
+        "LPAD",
+        2,
+        lambda s, n: str(s).rjust(min(10000, max(0, _safe_int(n, 0) or 0)), " ") if (s is not None and _safe_int(n) is not None) else None,
+    )
+    conn.create_function(
+        "LPAD",
+        3,
+        lambda s, n, p: str(s).rjust(min(10000, max(0, _safe_int(n, 0) or 0)), str(p or " ")[0]) if (s is not None and _safe_int(n) is not None) else None,
+    )
+    conn.create_function(
+        "RPAD",
+        2,
+        lambda s, n: str(s).ljust(min(10000, max(0, _safe_int(n, 0) or 0)), " ") if (s is not None and _safe_int(n) is not None) else None,
+    )
+    conn.create_function(
+        "RPAD",
+        3,
+        lambda s, n, p: str(s).ljust(min(10000, max(0, _safe_int(n, 0) or 0)), str(p or " ")[0]) if (s is not None and _safe_int(n) is not None) else None,
+    )
+    conn.create_function(
+        "STR_LEFT",
+        2,
+        lambda s, n: str(s)[:max(0, _safe_int(n, 0) or 0)] if (s is not None and _safe_int(n) is not None) else None,
+    )
+    conn.create_function(
+        "STR_RIGHT",
+        2,
+        lambda s, n: (str(s)[-_safe_int(n, 0):] if (_safe_int(n, 0) or 0) > 0 else "") if (s is not None and _safe_int(n) is not None) else None,
+    )
 
     def _split_part(s: Any, delim: Any, idx: Any) -> str | None:
         if s is None or delim is None or idx is None:
@@ -438,21 +478,34 @@ def register_custom_functions(conn: sqlite3.Connection, session_now: str) -> Non
     conn.create_function("CHAR_LENGTH", 1, lambda s: len(str(s)) if s is not None else None)
     conn.create_function("STRPOS", 2, lambda s, sub: (str(s).find(str(sub)) + 1) if (s is not None and sub is not None) else None)
     conn.create_function("CHARINDEX", 2, lambda sub, s: (str(s).find(str(sub)) + 1) if (s is not None and sub is not None) else None)
-    conn.create_function(
-        "CHARINDEX",
-        3,
-        lambda sub, s, start: (str(s).find(str(sub), max(0, int(start) - 1)) + 1) if (s is not None and sub is not None) else None,
-    )
+    def _charindex3(sub: Any, s: Any, start: Any) -> int | None:
+        st = _safe_int(start)
+        if s is None or sub is None or st is None:
+            return None
+        return str(s).find(str(sub), max(0, st - 1)) + 1
+
+    conn.create_function("CHARINDEX", 3, _charindex3)
+
+    def _compile_user_regex(pat: Any) -> re.Pattern[str]:
+        p_str = str(pat)[:120]
+        if re.search(r"\([^)]*[+*][^)]*\)[+*?{]", p_str):
+            raise ValueError("Unsafe nested quantifier regex pattern is blocked.")
+        try:
+            return re.compile(p_str)
+        except re.error as err:
+            raise ValueError(f"Invalid regular expression: {err}")
+
     def _safe_regex_replace(s: Any, pat: Any, repl: Any) -> str | None:
         if s is None or pat is None or repl is None:
             return None
-        s_str, p_str = str(s)[:20000], str(pat)[:500]
-        return re.sub(p_str, str(repl)[:2000], s_str)
+        rx = _compile_user_regex(pat)
+        return rx.sub(str(repl)[:2000], str(s)[:20000])
 
     def _safe_regex_match(s: Any, pat: Any) -> int:
         if s is None or pat is None:
             return 0
-        return 1 if re.search(str(pat)[:500], str(s)[:20000]) else 0
+        rx = _compile_user_regex(pat)
+        return 1 if rx.search(str(s)[:20000]) else 0
 
     conn.create_function("REGEXP_REPLACE", 3, _safe_regex_replace)
     conn.create_function("REGEXP_MATCH", 2, _safe_regex_match)
@@ -460,13 +513,14 @@ def register_custom_functions(conn: sqlite3.Connection, session_now: str) -> Non
     def _regexp_substr(s: Any, pat: Any) -> str | None:
         if s is None or pat is None:
             return None
-        m = re.search(str(pat)[:500], str(s)[:20000])
+        rx = _compile_user_regex(pat)
+        m = rx.search(str(s)[:20000])
         return m.group(0) if m else None
 
     conn.create_function("REGEXP_SUBSTR", 2, _regexp_substr)
     conn.create_function("REVERSE", 1, lambda s: str(s)[::-1] if s is not None else None)
-    conn.create_function("REPEAT", 2, lambda s, n: str(s) * min(10000, max(0, int(n))) if s is not None else None)
-    conn.create_function("REPLICATE", 2, lambda s, n: str(s) * min(10000, max(0, int(n))) if s is not None else None)
+    conn.create_function("REPEAT", 2, lambda s, n: str(s) * min(10000, max(0, _safe_int(n, 0) or 0)) if (s is not None and _safe_int(n) is not None) else None)
+    conn.create_function("REPLICATE", 2, lambda s, n: str(s) * min(10000, max(0, _safe_int(n, 0) or 0)) if (s is not None and _safe_int(n) is not None) else None)
 
     def _translate(s: Any, frm: Any, to: Any) -> str | None:
         if s is None or frm is None or to is None:
@@ -479,23 +533,53 @@ def register_custom_functions(conn: sqlite3.Connection, session_now: str) -> Non
 
     conn.create_function("TRANSLATE", 3, _translate)
     conn.create_function("ASCII", 1, lambda s: ord(str(s)[0]) if (s is not None and len(str(s)) > 0) else None)
-    conn.create_function("CHR", 1, lambda n: chr(int(n)) if n is not None else None)
+    def _safe_chr(n: Any) -> str | None:
+        iv = _safe_int(n)
+        if iv is None or not (0 <= iv <= 0x10FFFF):
+            return None
+        return chr(iv)
+
+    conn.create_function("CHR", 1, _safe_chr)
 
     # 4. Numeric & Mathematical Functions
     def _truncate(x: Any, d: Any = 0) -> float | None:
-        if x is None:
+        xv = _safe_float(x)
+        dv = _safe_int(d, 0)
+        if xv is None or dv is None or not math.isfinite(xv):
             return None
-        factor = 10.0 ** int(d)
-        return math.trunc(float(x) * factor) / factor
+        try:
+            factor = 10.0 ** max(-20, min(20, dv))
+            return math.trunc(xv * factor) / factor
+        except (OverflowError, ZeroDivisionError):
+            return None
+
+    def _safe_cbrt(x: Any) -> float | None:
+        xv = _safe_float(x)
+        return math.copysign(abs(xv) ** (1 / 3), xv) if xv is not None else None
+
+    def _safe_div(a: Any, b: Any) -> int | None:
+        fa, fb = _safe_float(a), _safe_float(b)
+        if fa is None or fb is None or fb == 0:
+            return None
+        return int(fa // fb)
+
+    def _safe_extremum(fn, *args) -> Any:
+        vals = [a for a in args if a is not None]
+        if not vals:
+            return None
+        try:
+            return fn(vals)
+        except TypeError:
+            return fn(vals, key=str)
 
     conn.create_function("TRUNCATE", 1, lambda x: _truncate(x, 0))
     conn.create_function("TRUNCATE", 2, _truncate)
-    conn.create_function("CBRT", 1, lambda x: math.copysign(abs(float(x)) ** (1 / 3), float(x)) if x is not None else None)
-    conn.create_function("DIV", 2, lambda a, b: int(float(a) // float(b)) if (a is not None and b not in (None, 0)) else None)
+    conn.create_function("CBRT", 1, _safe_cbrt)
+    conn.create_function("DIV", 2, _safe_div)
     conn.create_function("RAND", 0, lambda: round(random.random(), 6))
-    conn.create_function("RAND", 1, lambda seed: round(random.Random(int(seed)).random(), 6))
-    conn.create_function("GREATEST", -1, lambda *args: max([a for a in args if a is not None], default=None))
-    conn.create_function("LEAST", -1, lambda *args: min([a for a in args if a is not None], default=None))
+    conn.create_function("RAND", 1, lambda seed: round(random.Random(_safe_int(seed, 0)).random(), 6))
+    conn.create_function("GREATEST", -1, lambda *args: _safe_extremum(max, *args))
+    conn.create_function("LEAST", -1, lambda *args: _safe_extremum(min, *args))
 
     # 5. Date & Time Functions
     conn.create_function("NOW", 0, lambda: session_now)
@@ -523,9 +607,32 @@ def register_custom_functions(conn: sqlite3.Connection, session_now: str) -> Non
     conn.create_function("TIMESTAMPDIFF", 3, lambda u, d1, d2: _sql_date_diff(u, d1, d2))
     conn.create_function("AGE", 1, lambda d1: _sql_age(d1, None, session_now))
     conn.create_function("AGE", 2, lambda d1, d2: _sql_age(d1, d2, session_now))
+    def _safe_makedate(y: Any, doy: Any) -> str | None:
+        yi, di = _safe_int(y), _safe_int(doy)
+        if yi is None or di is None or not (1 <= yi <= 9999):
+            return None
+        try:
+            return (datetime(yi, 1, 1) + timedelta(days=di - 1)).strftime("%Y-%m-%d")
+        except (ValueError, OverflowError):
+            return None
+
+    def _safe_maketime(h: Any, m: Any, s: Any) -> str | None:
+        hi, mi, si = _safe_int(h), _safe_int(m), _safe_int(s)
+        if hi is None or mi is None or si is None:
+            return None
+        return f"{hi:02d}:{mi:02d}:{si:02d}"
+
+    def _safe_strptime(s: Any, fmt: Any, out_fmt: str) -> str | None:
+        if s is None or fmt is None:
+            return None
+        try:
+            return datetime.strptime(str(s).strip(), _sql_fmt_to_strptime(str(fmt))).strftime(out_fmt)
+        except ValueError:
+            return None
+
     conn.create_function("DATE_TRUNC", 2, _sql_date_trunc)
-    conn.create_function("MAKEDATE", 2, lambda y, doy: (datetime(int(y), 1, 1) + timedelta(days=int(doy) - 1)).strftime("%Y-%m-%d"))
-    conn.create_function("MAKETIME", 3, lambda h, m, s: f"{int(h):02d}:{int(m):02d}:{int(s):02d}")
+    conn.create_function("MAKEDATE", 2, _safe_makedate)
+    conn.create_function("MAKETIME", 3, _safe_maketime)
     conn.create_function(
         "LAST_DAY",
         1,
@@ -543,33 +650,17 @@ def register_custom_functions(conn: sqlite3.Connection, session_now: str) -> Non
     conn.create_function(
         "EOMONTH",
         2,
-        lambda v, off: (lambda dt: (lambda shifted: f"{shifted.year:04d}-{shifted.month:02d}-{calendar.monthrange(shifted.year, shifted.month)[1]:02d}")(_add_months(dt, int(off))))(_parse_dt(v))
-        if _parse_dt(v)
+        lambda v, off: (lambda dt: (lambda shifted: f"{shifted.year:04d}-{shifted.month:02d}-{calendar.monthrange(shifted.year, shifted.month)[1]:02d}")(_add_months(dt, _safe_int(off, 0) or 0)))(_parse_dt(v))
+        if (_parse_dt(v) and _safe_int(off) is not None)
         else None,
     )
-    conn.create_function(
-        "TO_DATE",
-        2,
-        lambda s, fmt: datetime.strptime(str(s).strip(), _sql_fmt_to_strptime(str(fmt))).strftime("%Y-%m-%d") if s is not None else None,
-    )
-    conn.create_function(
-        "STR_TO_DATE",
-        2,
-        lambda s, fmt: datetime.strptime(str(s).strip(), _sql_fmt_to_strptime(str(fmt))).strftime("%Y-%m-%d %H:%M:%S")
-        if s is not None
-        else None,
-    )
-    conn.create_function(
-        "TO_TIMESTAMP",
-        2,
-        lambda s, fmt: datetime.strptime(str(s).strip(), _sql_fmt_to_strptime(str(fmt))).strftime("%Y-%m-%d %H:%M:%S")
-        if s is not None
-        else None,
-    )
+    conn.create_function("TO_DATE", 2, lambda s, fmt: _safe_strptime(s, fmt, "%Y-%m-%d"))
+    conn.create_function("STR_TO_DATE", 2, lambda s, fmt: _safe_strptime(s, fmt, "%Y-%m-%d %H:%M:%S"))
+    conn.create_function("TO_TIMESTAMP", 2, lambda s, fmt: _safe_strptime(s, fmt, "%Y-%m-%d %H:%M:%S"))
     conn.create_function(
         "DATE_FORMAT",
         2,
-        lambda v, fmt: _parse_dt(v).strftime(_sql_fmt_to_strptime(str(fmt))) if _parse_dt(v) else None,
+        lambda v, fmt: _parse_dt(v).strftime(_sql_fmt_to_strptime(str(fmt))) if (_parse_dt(v) and fmt is not None) else None,
     )
 
     # 6. Conditional & NULL-Handling (plus DECODE handling both Oracle conditional & Security Base64/Hex decode)
@@ -585,9 +676,15 @@ def register_custom_functions(conn: sqlite3.Connection, session_now: str) -> Non
             if raw is None:
                 return None
             if fmt.lower() == "base64":
-                return base64.b64decode(str(raw).encode("utf-8")).decode("utf-8", errors="replace")
+                try:
+                    return base64.b64decode(str(raw).encode("utf-8"), validate=True).decode("utf-8", errors="replace")
+                except Exception:
+                    return None
             if fmt.lower() == "hex":
-                return bytes.fromhex(str(raw)).decode("utf-8", errors="replace")
+                try:
+                    return bytes.fromhex(str(raw)).decode("utf-8", errors="replace")
+                except ValueError:
+                    return None
         # Oracle DECODE(expr, k1, v1, ..., [default])
         if len(args) < 3:
             return None
@@ -948,7 +1045,47 @@ def _transform_outside_quotes(sql: str, fn) -> str:
     return "".join(tokens)
 
 
+def _strip_sql_comments(sql_txt: str) -> str:
+    """Strip `-- ...` and `/* ... */` comments outside single-quoted literals cleanly."""
+    out: list[str] = []
+    i = 0
+    n = len(sql_txt)
+    while i < n:
+        ch = sql_txt[i]
+        if ch == "'":
+            start = i
+            i += 1
+            while i < n:
+                if sql_txt[i] == "'":
+                    if i + 1 < n and sql_txt[i + 1] == "'":
+                        i += 2
+                    else:
+                        i += 1
+                        break
+                else:
+                    i += 1
+            out.append(sql_txt[start:i])
+            continue
+        if ch == "-" and i + 1 < n and sql_txt[i + 1] == "-":
+            i += 2
+            while i < n and sql_txt[i] != "\n":
+                i += 1
+            out.append(" ")
+            continue
+        if ch == "/" and i + 1 < n and sql_txt[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (sql_txt[i] == "*" and sql_txt[i + 1] == "/"):
+                i += 1
+            i = min(n, i + 2)
+            out.append(" ")
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def preprocess_sql(sql: str) -> str:
+    sql = _strip_sql_comments(sql or "")
     # 1. Special syntax function rewrites (quote & nested-paren safe)
     def _extract_xform(inner: str) -> str:
         split = _split_top_level_keyword(inner, "FROM")
@@ -1089,13 +1226,13 @@ def preprocess_sql(sql: str) -> str:
                     flags=re.IGNORECASE,
                 )
                 seg = re.sub(
-                    r"([A-Za-z_][A-Za-z0-9_.]*)\s*\+\s*INTERVAL\s+(-?\d+)\s+([A-Za-z]+)",
+                    r"([A-Za-z_][A-Za-z0-9_.]*(?:\s*\([^()]*\))?)\s*\+\s*INTERVAL\s+(-?\d+)\s+([A-Za-z]+)",
                     r"DATE_ADD(\1, \2, '\3')",
                     seg,
                     flags=re.IGNORECASE,
                 )
                 seg = re.sub(
-                    r"([A-Za-z_][A-Za-z0-9_.]*)\s*-\s*INTERVAL\s+(-?\d+)\s+([A-Za-z]+)",
+                    r"([A-Za-z_][A-Za-z0-9_.]*(?:\s*\([^()]*\))?)\s*-\s*INTERVAL\s+(-?\d+)\s+([A-Za-z]+)",
                     r"DATE_SUB(\1, \2, '\3')",
                     seg,
                     flags=re.IGNORECASE,
@@ -1128,7 +1265,9 @@ def preprocess_sql(sql: str) -> str:
 
 
 def _readonly_sql_authorizer(action: int, arg1: str | None, arg2: str | None, dbname: str | None, source: str | None) -> int:
-    """Permit strictly read-only SELECT queries; block ATTACH, DDL, DML, and unsafe PRAGMAs."""
+    """Permit strictly read-only SELECT queries; block ATTACH, DDL, DML, unsafe PRAGMAs, and ZEROBLOB."""
+    if action == sqlite3.SQLITE_FUNCTION and (arg2 or "").lower() in ("zeroblob", "randomblob", "load_extension"):
+        return sqlite3.SQLITE_DENY
     allowed = {
         sqlite3.SQLITE_SELECT,
         sqlite3.SQLITE_READ,
@@ -1228,12 +1367,42 @@ def _split_by_quotes(sql_txt: str) -> list[tuple[str, bool]]:
     return parts
 
 
+def _json_safe_sql_cell(v: Any) -> Any:
+    if isinstance(v, float):
+        if math.isfinite(v):
+            return v
+        if math.isnan(v):
+            return "NaN"
+        return "Infinity" if v > 0 else "-Infinity"
+    if isinstance(v, (bytes, bytearray)):
+        return f"<blob {len(v)}B>"
+    return v
+
+
+def _sanitize_sql_rows(rows: list[list[Any]]) -> list[list[Any]]:
+    return [[_json_safe_sql_cell(c) for c in row] for row in rows]
+
+
+def _has_top_level_order_by(sql_txt: str) -> bool:
+    """Ignore ORDER BY inside window OVER (...) clauses when checking outer ordering requirement."""
+    cleaned = _strip_sql_comments(sql_txt or "")
+    cleaned = _transform_outside_quotes(
+        cleaned,
+        lambda s: re.sub(r"\bOVER\s*\([^()]*\)", " ", s, flags=re.IGNORECASE),
+    )
+    return _split_top_level_keyword(cleaned, "ORDER") is not None and bool(
+        re.search(r"\bORDER\s+BY\b", cleaned, re.IGNORECASE)
+    )
+
+
 def _normalize_cell(v: Any) -> Any:
     if isinstance(v, bool):
         return int(v)
-    if isinstance(v, (int, float)):
+    if isinstance(v, float):
+        return round(v, 4) if math.isfinite(v) else _json_safe_sql_cell(v)
+    if isinstance(v, int):
         return round(float(v), 4)
-    return v
+    return _json_safe_sql_cell(v)
 
 
 def _rows_equal(rows_a: list[list[Any]], rows_b: list[list[Any]]) -> bool:
@@ -1270,7 +1439,7 @@ def run_sql_query(query: str, expected_query: str | None = None) -> dict[str, An
         cursor.execute(rewritten)
         if cursor.description:
             user_columns = [desc[0] for desc in cursor.description]
-            user_rows = [list(r) for r in cursor.fetchmany(1000)]
+            user_rows = _sanitize_sql_rows([list(r) for r in cursor.fetchmany(1000)])
     except Exception as exc:
         error = str(exc)
     finally:
@@ -1289,7 +1458,7 @@ def run_sql_query(query: str, expected_query: str | None = None) -> dict[str, An
             exp_cur.execute(rewritten_exp)
             if exp_cur.description:
                 expected_columns = [desc[0] for desc in exp_cur.description]
-                expected_rows = [list(r) for r in exp_cur.fetchmany(1000)]
+                expected_rows = _sanitize_sql_rows([list(r) for r in exp_cur.fetchmany(1000)])
 
                 max_cols = max(len(user_columns), len(expected_columns))
                 cols_match = (
@@ -1306,7 +1475,7 @@ def run_sql_query(query: str, expected_query: str | None = None) -> dict[str, An
                         "mismatch": (u_col or "").lower() != (e_col or "").lower(),
                     })
 
-                has_order_by = bool(re.search(r"\bORDER\s+BY\b", expected_query, re.IGNORECASE))
+                has_order_by = _has_top_level_order_by(expected_query)
                 norm_user = sorted(tuple(str(_normalize_cell(v)) for v in r) for r in user_rows)
                 norm_exp = sorted(tuple(str(_normalize_cell(v)) for v in r) for r in expected_rows)
 

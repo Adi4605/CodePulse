@@ -15,6 +15,7 @@ export default function PythonTestCasesPane({
   selectedCaseIdx,
   setSelectedCaseIdx,
   onRunAll,
+  onRunSingleCase,
   isRunning,
   sandboxResults,
   onAddCustomCase,
@@ -135,7 +136,7 @@ export default function PythonTestCasesPane({
                   </span>
                   <button
                     type="button"
-                    onClick={onRunAll}
+                    onClick={() => (onRunSingleCase ? onRunSingleCase(selectedCaseIdx) : onRunAll())}
                     className="text-[11px] text-[#3fb950] hover:text-[#56d364] flex items-center gap-1 font-semibold"
                   >
                     <Play size={10} className="fill-[#3fb950]" /> Test This
@@ -244,16 +245,26 @@ export default function PythonTestCasesPane({
               <div className="space-y-3">
                 <div
                   className={`p-3 rounded-lg border flex items-center justify-between ${
-                    passedCount === totalCount
-                      ? 'bg-green-950/60 border-green-800 text-green-300'
-                      : 'bg-red-950/60 border-red-800 text-red-300'
+                    totalCount === 0
+                      ? 'bg-[#161b22] border-[#30363d] text-[#8b949e]'
+                      : passedCount === totalCount
+                        ? 'bg-green-950/60 border-green-800 text-green-300'
+                        : 'bg-red-950/60 border-red-800 text-red-300'
                   }`}
                 >
                   <span className="text-xs font-bold font-mono">
-                    {passedCount === totalCount ? '🎉 All Test Cases Passed!' : `${passedCount} of ${totalCount} Passed`}
+                    {totalCount === 0
+                      ? 'No test cases configured for this problem'
+                      : passedCount === totalCount
+                        ? '🎉 All Test Cases Passed!'
+                        : `${passedCount} of ${totalCount} Passed`}
                   </span>
                   <span className="text-[11px] font-semibold">
-                    {passedCount === totalCount ? 'Ready to Dry-Run' : 'Check Failures'}
+                    {totalCount === 0
+                      ? 'Add Custom Case'
+                      : passedCount === totalCount
+                        ? 'Ready to Dry-Run'
+                        : 'Check Failures'}
                   </span>
                 </div>
 

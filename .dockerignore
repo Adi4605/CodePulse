@@ -9,6 +9,8 @@ backend/.secret_key
 backend/*.db
 backend/*.db-wal
 backend/*.db-shm
+backend/questions_db.json
+backend/tests
 .env
 screenshots
 desktop

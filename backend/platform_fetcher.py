@@ -169,8 +169,9 @@ def get_codeforces_catalog() -> List[Dict[str, Any]]:
                 "paid_only": False,
             })
 
+        with _CATALOG_LOCK:
             _CF_CATALOG = catalog
-        return _CF_CATALOG
+            return _CF_CATALOG
     except Exception as exc:
         print(f"[PlatformFetcher] Codeforces catalog error: {exc}")
         return []

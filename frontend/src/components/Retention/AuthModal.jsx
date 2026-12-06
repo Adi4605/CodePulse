@@ -24,7 +24,9 @@ import {
   changeAccountPassword,
   generateRecoveryKey,
   resetPasswordWithRecovery,
+  setAuthToken,
 } from '../../api/client';
+import { extractApiError } from '../../utils/errorMessage';
 
 export default function AuthModal() {
   const isAuthModalOpen = useAppStore((s) => s.isAuthModalOpen);
@@ -64,7 +66,7 @@ export default function AuthModal() {
     try {
       await loginUser(identifier.trim(), password);
     } catch (err) {
-      setErrorMsg(err.response?.data?.detail || 'Login failed. Please check your credentials.');
+      setErrorMsg(extractApiError(err, 'Login failed. Please check your credentials.'));
     } finally {
       setBusy(false);
     }
@@ -82,12 +84,7 @@ export default function AuthModal() {
         displayName: displayName.trim(),
       });
     } catch (err) {
-      const detail = err.response?.data?.detail;
-      if (Array.isArray(detail)) {
-        setErrorMsg(detail.map((d) => d.msg).join(', '));
-      } else {
-        setErrorMsg(detail || 'Could not create account.');
-      }
+      setErrorMsg(extractApiError(err, 'Could not create account.'));
     } finally {
       setBusy(false);
     }
@@ -108,7 +105,7 @@ export default function AuthModal() {
       URL.revokeObjectURL(url);
       notify('Full account backup downloaded (.json).', 'success', 2600);
     } catch (err) {
-      notify(err.response?.data?.detail || 'Export failed.', 'error');
+      notify(extractApiError(err, 'Export failed.'), 'error');
     } finally {
       setBackupBusy(false);
     }
@@ -131,7 +128,7 @@ export default function AuthModal() {
         3600
       );
     } catch (err) {
-      notify(err.response?.data?.detail || 'Invalid backup file.', 'error');
+      notify(extractApiError(err, 'Invalid backup file.'), 'error');
     } finally {
       setBackupBusy(false);
     }
@@ -142,13 +139,14 @@ export default function AuthModal() {
     setErrorMsg('');
     setBusy(true);
     try {
-      await changeAccountPassword({ current_password: currentPw, new_password: newPw });
+      const res = await changeAccountPassword({ current_password: currentPw, new_password: newPw });
+      if (res.data?.token) setAuthToken(res.data.token);
       setCurrentPw('');
       setNewPw('');
       setShowChangePw(false);
       notify('Password updated successfully.', 'success', 2600);
     } catch (err) {
-      setErrorMsg(err.response?.data?.detail || 'Could not update password.');
+      setErrorMsg(extractApiError(err, 'Could not update password.'));
     } finally {
       setBusy(false);
     }
@@ -162,7 +160,7 @@ export default function AuthModal() {
       await fetchMe();
       notify('One-time recovery key generated. Save it safely!', 'info', 3500);
     } catch (err) {
-      notify(err.response?.data?.detail || 'Could not generate recovery key.', 'error');
+      notify(extractApiError(err, 'Could not generate recovery key.'), 'error');
     } finally {
       setBusy(false);
     }
@@ -183,7 +181,7 @@ export default function AuthModal() {
       setResetNewPw('');
       notify('Password reset! Sign in with your new password.', 'success', 3200);
     } catch (err) {
-      setErrorMsg(err.response?.data?.detail || 'Could not reset password.');
+      setErrorMsg(extractApiError(err, 'Could not reset password.'));
     } finally {
       setBusy(false);
     }

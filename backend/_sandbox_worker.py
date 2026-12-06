@@ -267,22 +267,23 @@ def _execute_single(
     code: str, function_name: str, func_args: dict, trace: bool = True
 ) -> tuple[list, Any, str, str | None]:
     ns = _build_namespace()
-    exec(compile(code, "<solution>", "exec"), ns)
-    if function_name not in ns:
-        raise ValueError(f"Function '{function_name}' not found in submitted code.")
-    target_fn = ns[function_name]
-
     stdout_capture = StringIO()
     old_stdout = sys.stdout
     old_trace = sys.gettrace()
-    tracer = IsolatedStepTracer(code, function_name) if trace else None
-
-    sys.stdout = stdout_capture
-    if tracer:
-        sys.settrace(tracer._trace_calls)
+    tracer = None
     error_str = None
     out_val = None
+    # Redirect stdout BEFORE top-level exec so module-level print() never corrupts JSON IPC
+    sys.stdout = stdout_capture
     try:
+        exec(compile(code, "<solution>", "exec"), ns)
+        if function_name not in ns:
+            raise ValueError(f"Function '{function_name}' not found in submitted code.")
+        target_fn = ns[function_name]
+
+        tracer = IsolatedStepTracer(code, function_name) if trace else None
+        if tracer:
+            sys.settrace(tracer._trace_calls)
         raw_out = target_fn(**func_args)
         out_val = normalize_output(raw_out)
     except Exception:
@@ -297,6 +298,17 @@ def _execute_single(
     if len(captured_stdout) > MAX_STDOUT_CHARS:
         captured_stdout = captured_stdout[:MAX_STDOUT_CHARS] + "\n... [stdout truncated at 32KB]"
     return steps, out_val, captured_stdout, error_str
+
+
+def _outputs_match(actual: Any, expected: Any) -> bool:
+    """Strict comparison avoiding Python's bool/int equivalence (True == 1, False == 0)."""
+    if type(actual) is bool or type(expected) is bool:
+        return type(actual) is type(expected) and actual == expected
+    if isinstance(actual, list) and isinstance(expected, list):
+        return len(actual) == len(expected) and all(_outputs_match(a, b) for a, b in zip(actual, expected))
+    if isinstance(actual, dict) and isinstance(expected, dict):
+        return actual.keys() == expected.keys() and all(_outputs_match(actual[k], expected[k]) for k in actual)
+    return actual == expected
 
 
 def main():
@@ -317,7 +329,7 @@ def main():
             except Exception:
                 output, stdout, error = None, "", traceback.format_exc()
             expected = tc.get("expected")
-            passed = (output == expected) if error is None else False
+            passed = _outputs_match(output, expected) if error is None else False
             results.append({
                 "label": tc.get("label", ""),
                 "input": raw_in,
@@ -328,7 +340,7 @@ def main():
                 "expected": expected,
                 "passed": passed,
             })
-        print(json.dumps({"results": results}, default=str))
+        print(json.dumps({"results": results}, allow_nan=False, default=str))
         return
 
     raw_args = payload.get("func_args") or {}
@@ -342,7 +354,7 @@ def main():
         "final_output": output,
         "stdout": stdout,
         "error": error,
-    }, default=str))
+    }, allow_nan=False, default=str))
 
 
 if __name__ == "__main__":

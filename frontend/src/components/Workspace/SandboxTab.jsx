@@ -42,11 +42,14 @@ export default function SandboxTab({ onScroll }) {
   const editorPrefs = useAppStore((s) => s.editorPrefs);
   const isFocusMode = useAppStore((s) => s.isFocusMode);
   const toggleFocusMode = useAppStore((s) => s.toggleFocusMode);
+  const draftCodeById = useAppStore((s) => s.draftCodeById);
   const customCases = useAppStore((s) =>
     selectedProblem?.id ? (s.customCasesById[selectedProblem.id] || EMPTY_CASES) : EMPTY_CASES
   );
 
-  const code = sandboxCode || generateLevel3Blank(selectedProblem);
+  const hasSavedDraft =
+    selectedProblem?.id && Object.prototype.hasOwnProperty.call(draftCodeById, selectedProblem.id);
+  const code = hasSavedDraft ? sandboxCode : (sandboxCode || generateLevel3Blank(selectedProblem));
   const [activeSideTab, setActiveSideTab] = useState('cases');
   const [selectedCaseIdx, setSelectedCaseIdx] = useState(0);
   const [activeLevel, setActiveLevel] = useState(() =>
@@ -167,7 +170,7 @@ export default function SandboxTab({ onScroll }) {
       lines.splice(passIdx, 1, activeHint.rawLine);
       setSandboxCode(lines.join('\n'));
     } else {
-      setSandboxCode(`${code.trimEnd()}\n    ${activeHint.lineText}\n`);
+      setSandboxCode(`${code.trimEnd()}\n${activeHint.rawLine}\n`);
     }
     setActiveHint(null);
   };
@@ -191,6 +194,23 @@ export default function SandboxTab({ onScroll }) {
     }
   }, [code, runSandbox, savePassingSolution, selectedProblem, setIsRightPaneMinimized, testCases]);
 
+  const handleRunSingleCase = useCallback(async (caseIdx = selectedCaseIdx) => {
+    if (!selectedProblem) return;
+    const chosen = testCases[caseIdx];
+    if (!chosen) {
+      handleRunAll();
+      return;
+    }
+    setIsRightPaneMinimized(false);
+    setActiveSideTab('results');
+    await runSandbox(
+      code,
+      selectedProblem.function_name,
+      [{ input: chosen.input, expected: chosen.expected, label: chosen.label }],
+      selectedProblem.id
+    );
+  }, [code, handleRunAll, runSandbox, selectedCaseIdx, selectedProblem, setIsRightPaneMinimized, testCases]);
+
   const handleDryRunCase = useCallback(async (caseIdx = selectedCaseIdx) => {
     if (!selectedProblem) return;
     setSandboxCode(code);
@@ -198,7 +218,7 @@ export default function SandboxTab({ onScroll }) {
     if (chosen) {
       setSelectedCaseIdx(caseIdx);
     }
-    await runTrace(selectedProblem.id, null, chosen?.input, code);
+    await runTrace(selectedProblem.id, caseIdx, chosen?.input, code);
     setActiveTab('dryrun');
   }, [code, runTrace, selectedCaseIdx, selectedProblem, setActiveTab, setSandboxCode, testCases]);
 
@@ -462,12 +482,12 @@ export default function SandboxTab({ onScroll }) {
 
       {/* Incremental Peek Next Line Banner */}
       {activeHint && (
-        <div className="px-4 py-2 bg-[#161b22] border-b border-[#ffa116]/40 flex items-center justify-between animate-pop">
-          <div className="flex items-center gap-2">
-            <span className="px-2 py-0.5 rounded bg-[#ffa116]/20 text-[#ffa116] font-mono text-[10px] uppercase font-bold">
+        <div className="px-4 py-2 bg-[#161b22] border-b border-[#ffa116]/40 flex items-center justify-between flex-wrap gap-2 animate-pop">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <span className="px-2 py-0.5 rounded bg-[#ffa116]/20 text-[#ffa116] font-mono text-[10px] uppercase font-bold shrink-0">
               Line {activeHint.stepNumber} of {activeHint.totalSteps}
             </span>
-            <code className="text-xs font-mono text-[#58a6ff] bg-[#0d1117] px-2 py-1 rounded border border-[#30363d]">
+            <code className="text-xs font-mono text-[#58a6ff] bg-[#0d1117] px-2 py-1 rounded border border-[#30363d] overflow-x-auto max-w-full">
               {activeHint.lineText}
             </code>
           </div>
@@ -626,6 +646,7 @@ export default function SandboxTab({ onScroll }) {
               selectedCaseIdx={selectedCaseIdx}
               setSelectedCaseIdx={setSelectedCaseIdx}
               onRunAll={handleRunAll}
+              onRunSingleCase={handleRunSingleCase}
               isRunning={isRunning}
               sandboxResults={sandboxResults}
               onAddCustomCase={handleAddCustomCase}

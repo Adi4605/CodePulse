@@ -48,8 +48,15 @@ export function useResizablePane({
 
   const cleanupListeners = useCallback(() => {
     const st = dragStateRef.current;
-    if (st.onMove) window.removeEventListener('mousemove', st.onMove);
-    if (st.onUp) window.removeEventListener('mouseup', st.onUp);
+    if (st.onMove) {
+      window.removeEventListener('mousemove', st.onMove);
+      window.removeEventListener('touchmove', st.onMove);
+    }
+    if (st.onUp) {
+      window.removeEventListener('mouseup', st.onUp);
+      window.removeEventListener('touchend', st.onUp);
+      window.removeEventListener('touchcancel', st.onUp);
+    }
     st.active = false;
     st.onMove = null;
     st.onUp = null;
@@ -67,12 +74,17 @@ export function useResizablePane({
 
   const onDragStart = useCallback(
     (e) => {
-      e.preventDefault();
+      if (e.cancelable) e.preventDefault();
       cleanupListeners();
+
+      const getCoord = (evt) => {
+        const pt = evt.touches?.[0] || evt;
+        return isPercent ? pt.clientY : pt.clientX;
+      };
 
       const cursorType = isPercent ? 'row-resize' : 'col-resize';
       dragStateRef.current.active = true;
-      dragStateRef.current.startCoord = isPercent ? e.clientY : e.clientX;
+      dragStateRef.current.startCoord = getCoord(e);
       dragStateRef.current.startSize = size;
       dragStateRef.current.latestSize = size;
 
@@ -81,10 +93,11 @@ export function useResizablePane({
       document.body.style.cursor = cursorType;
 
       const onMove = (moveEvt) => {
+        const pt = moveEvt.touches?.[0] || moveEvt;
         if (isPercent && containerRef?.current) {
           const rect = containerRef.current.getBoundingClientRect();
           if (rect.height <= 0) return;
-          const pct = ((moveEvt.clientY - rect.top) / rect.height) * 100;
+          const pct = ((pt.clientY - rect.top) / rect.height) * 100;
           if (collapseBelow && pct > collapseBelow) {
             setIsMinimized(true);
           } else {
@@ -96,7 +109,7 @@ export function useResizablePane({
           return;
         }
 
-        const delta = (moveEvt.clientX - dragStateRef.current.startCoord) * direction;
+        const delta = (pt.clientX - dragStateRef.current.startCoord) * direction;
         const next = dragStateRef.current.startSize + delta;
         if (collapseBelow && next < collapseBelow) {
           setIsMinimized(true);
@@ -118,6 +131,9 @@ export function useResizablePane({
       dragStateRef.current.onUp = onUp;
       window.addEventListener('mousemove', onMove);
       window.addEventListener('mouseup', onUp);
+      window.addEventListener('touchmove', onMove, { passive: true });
+      window.addEventListener('touchend', onUp);
+      window.addEventListener('touchcancel', onUp);
     },
     [cleanupListeners, collapseBelow, containerRef, direction, isPercent, maxSize, minSize, size, storageKey]
   );

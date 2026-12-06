@@ -6,11 +6,13 @@ API keys are passed per-request in memory and never persisted or logged.
 """
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import os
 import re
 import socket
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -104,7 +106,8 @@ PUBLIC_PROVIDER_METADATA: dict[str, dict[str, Any]] = {
 
 def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     return (
-        ip_obj.is_private
+        not ip_obj.is_global
+        or ip_obj.is_private
         or ip_obj.is_loopback
         or ip_obj.is_link_local
         or ip_obj.is_multicast
@@ -113,8 +116,38 @@ def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> b
     )
 
 
+def _resolve_verified_public_ip(host: str, port: int) -> str:
+    """Resolve `host` and guarantee every resolved IP is strictly public & global."""
+    try:
+        literal_ip = ipaddress.ip_address(host)
+    except ValueError:
+        literal_ip = None
+
+    if literal_ip is not None:
+        if _is_forbidden_ip(literal_ip):
+            raise ValueError("Custom Base URL cannot point to private, CGNAT, or local IP addresses.")
+        return str(literal_ip)
+
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as err:
+        raise ValueError(f"Could not resolve custom endpoint hostname '{host}': {err}")
+    if not infos:
+        raise ValueError(f"Hostname '{host}' did not resolve to any IP address.")
+
+    chosen_ip = ""
+    for info in infos:
+        addr_str = info[4][0].split("%")[0]
+        resolved_ip = ipaddress.ip_address(addr_str)
+        if _is_forbidden_ip(resolved_ip):
+            raise ValueError("Custom Base URL resolves to a blocked private, CGNAT, or internal IP address.")
+        if not chosen_ip:
+            chosen_ip = addr_str
+    return chosen_ip
+
+
 def validate_custom_base_url(raw_url: str | None) -> str:
-    """Validate and normalize an HTTPS OpenAI-compatible base URL, blocking local/private SSRF targets."""
+    """Validate and normalize an HTTPS OpenAI-compatible base URL, blocking local/private/CGNAT SSRF targets."""
     cleaned = (raw_url or "").strip().rstrip("/")
     if not cleaned:
         raise ValueError("Custom provider requires an HTTPS Base URL (e.g. https://api.together.xyz/v1).")
@@ -129,27 +162,7 @@ def validate_custom_base_url(raw_url: str | None) -> str:
     if not host or host == "localhost" or host.endswith((".local", ".localhost", ".internal")):
         raise ValueError("Custom Base URL cannot point to localhost or internal domains.")
 
-    # Block raw private/loopback/link-local IP literals
-    try:
-        literal_ip = ipaddress.ip_address(host)
-    except ValueError:
-        literal_ip = None
-
-    if literal_ip is not None:
-        if _is_forbidden_ip(literal_ip):
-            raise ValueError("Custom Base URL cannot point to private or local IP addresses.")
-    else:
-        # Resolve DNS to prevent DNS-rebinding / internal hostname resolution where resolvable
-        try:
-            infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
-            for info in infos:
-                addr_str = info[4][0].split("%")[0]
-                resolved_ip = ipaddress.ip_address(addr_str)
-                if _is_forbidden_ip(resolved_ip):
-                    raise ValueError("Custom Base URL resolves to a blocked private/internal IP address.")
-        except socket.gaierror:
-            # Leave actual network failure to the outbound HTTP call
-            pass
+    _resolve_verified_public_ip(host, parsed.port or 443)
 
     if cleaned.endswith("/chat/completions"):
         return cleaned
@@ -192,29 +205,93 @@ def resolve_credentials(
     return prov, chosen_model, key, resolved_endpoint
 
 
-def _http_post_json(url: str, headers: dict[str, str], payload: dict[str, Any], timeout: int = 45) -> dict[str, Any]:
-    body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url, code, "HTTP redirects are disabled for AI endpoints.", headers, fp
+        )
+
+
+def _pinned_https_post(url: str, headers: dict[str, str], body: bytes, timeout: int) -> tuple[int, str]:
+    """Connect directly to a verified public IP while keeping TLS SNI & Host header intact (blocks DNS rebinding & redirects)."""
+    parsed = urllib.parse.urlparse(url)
+    host = parsed.hostname or ""
+    port = parsed.port or 443
+    pinned_ip = _resolve_verified_public_ip(host, port)
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+
+    ssl_ctx = ssl.create_default_context()
+    sock = socket.create_connection((pinned_ip, port), timeout=timeout)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        tls_sock = ssl_ctx.wrap_socket(sock, server_hostname=host)
+    except Exception:
+        sock.close()
+        raise
+
+    conn = http.client.HTTPSConnection(host, port=port, timeout=timeout, context=ssl_ctx)
+    conn.sock = tls_sock
+    req_headers = {"Host": parsed.netloc, **headers}
+    try:
+        conn.request("POST", path, body=body, headers=req_headers)
+        resp = conn.getresponse()
+        raw_text = resp.read().decode("utf-8", errors="replace")
+        return resp.status, raw_text
+    finally:
+        conn.close()
+
+
+def _raise_provider_http_error(code: int, raw_err: str) -> None:
+    try:
+        parsed = json.loads(raw_err)
+        msg = (
+            parsed.get("error", {}).get("message")
+            if isinstance(parsed.get("error"), dict)
+            else parsed.get("error") or parsed.get("message") or raw_err
+        )
+    except Exception:
+        msg = raw_err or f"HTTP {code}"
+    if code in (401, 403) or (code == 400 and "api key" in str(msg).lower()):
+        raise ValueError(f"API key rejected by provider ({code}). Verify your key and permissions.")
+    if code == 429:
+        raise ValueError("Provider rate/quota limit reached (429). Wait a moment or check your API quota.")
+    raise RuntimeError(f"AI provider error ({code}): {str(msg)[:260]}")
+
+
+def _http_post_json(
+    url: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    timeout: int = 45,
+    pin_public_ip: bool = False,
+) -> dict[str, Any]:
+    body = json.dumps(payload).encode("utf-8")
+    if pin_public_ip:
+        try:
+            status, raw_text = _pinned_https_post(url, headers, body, timeout)
+        except ValueError:
+            raise
+        except OSError as err:
+            raise RuntimeError(f"Could not reach custom AI provider: {err}")
+        if status >= 400 or 300 <= status < 400:
+            if 300 <= status < 400:
+                raise ValueError("HTTP redirects are disabled for custom AI endpoints.")
+            _raise_provider_http_error(status, raw_text)
+        return json.loads(raw_text)
+
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    opener = urllib.request.build_opener(_NoRedirectHandler)
+    try:
+        with opener.open(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as err:
         raw_err = ""
         try:
             raw_err = err.read().decode("utf-8", errors="replace")
-            parsed = json.loads(raw_err)
-            msg = (
-                parsed.get("error", {}).get("message")
-                if isinstance(parsed.get("error"), dict)
-                else parsed.get("error") or parsed.get("message") or raw_err
-            )
         except Exception:
-            msg = raw_err or str(err)
-        if err.code in (401, 403) or (err.code == 400 and "api key" in str(msg).lower()):
-            raise ValueError(f"API key rejected by provider ({err.code}). Verify your key and permissions.")
-        if err.code == 429:
-            raise ValueError("Provider rate/quota limit reached (429). Wait a moment or check your API quota.")
-        raise RuntimeError(f"AI provider error ({err.code}): {str(msg)[:260]}")
+            pass
+        _raise_provider_http_error(err.code, raw_err or str(err))
     except urllib.error.URLError as err:
         raise RuntimeError(f"Could not reach AI provider: {err.reason}")
 
@@ -335,7 +412,12 @@ def call_llm_chat(
         headers["HTTP-Referer"] = "https://codepulse-arena.app"
         headers["X-Title"] = "CodePulse Arena"
 
-    data = _http_post_json(url, headers=headers, payload=payload)
+    data = _http_post_json(
+        url,
+        headers=headers,
+        payload=payload,
+        pin_public_ip=(provider == "custom"),
+    )
     choices = data.get("choices") or []
     if not choices:
         raise RuntimeError(f"{provider} returned no choices.")
@@ -430,6 +512,24 @@ STRICT RULES:
 </CANDIDATE_RESUME>"""
 
 
+def _coerce_score(raw_val: Any, default: int, lo: int, hi: int) -> int:
+    if isinstance(raw_val, (int, float)):
+        return max(lo, min(hi, int(round(raw_val))))
+    if isinstance(raw_val, str):
+        m = re.search(r"-?\d+(?:\.\d+)?", raw_val)
+        if m:
+            return max(lo, min(hi, int(round(float(m.group(0))))))
+    return default
+
+
+def _coerce_str_list(raw_val: Any, limit: int) -> list[str]:
+    if isinstance(raw_val, list):
+        return [str(x).strip() for x in raw_val if str(x).strip()][:limit]
+    if isinstance(raw_val, str) and raw_val.strip():
+        return [raw_val.strip()]
+    return []
+
+
 def evaluate_interview_scorecard(
     provider: str,
     api_key: str,
@@ -483,19 +583,21 @@ Return ONLY valid JSON matching this exact schema (no extra commentary):
         custom_base_url=custom_base_url,
     )
     parsed = _extract_json_block(raw)
-    dims = parsed.get("dimensions") or {}
+    if not isinstance(parsed, dict):
+        raise ValueError("AI provider returned unexpected scorecard JSON format. Please try again.")
+    dims = parsed.get("dimensions") if isinstance(parsed.get("dimensions"), dict) else {}
     return {
-        "overall_score": max(0, min(100, int(parsed.get("overall_score", 70)))),
-        "verdict": parsed.get("verdict") or "Lean Hire",
+        "overall_score": _coerce_score(parsed.get("overall_score"), 70, 0, 100),
+        "verdict": str(parsed.get("verdict") or "Lean Hire")[:40],
         "summary": str(parsed.get("summary") or "Completed interview evaluation."),
         "dimensions": {
-            "communication": max(0, min(10, int(dims.get("communication", 7)))),
-            "resume_depth": max(0, min(10, int(dims.get("resume_depth", 7)))),
-            "problem_solving": max(0, min(10, int(dims.get("problem_solving", 7)))),
-            "technical_accuracy": max(0, min(10, int(dims.get("technical_accuracy", 7)))),
+            "communication": _coerce_score(dims.get("communication"), 7, 0, 10),
+            "resume_depth": _coerce_score(dims.get("resume_depth"), 7, 0, 10),
+            "problem_solving": _coerce_score(dims.get("problem_solving"), 7, 0, 10),
+            "technical_accuracy": _coerce_score(dims.get("technical_accuracy"), 7, 0, 10),
         },
-        "strengths": list(parsed.get("strengths") or [])[:5],
-        "improvements": list(parsed.get("improvements") or [])[:5],
-        "resume_bullet_tips": list(parsed.get("resume_bullet_tips") or [])[:4],
-        "recommended_patterns": list(parsed.get("recommended_patterns") or [])[:4],
+        "strengths": _coerce_str_list(parsed.get("strengths"), 5),
+        "improvements": _coerce_str_list(parsed.get("improvements"), 5),
+        "resume_bullet_tips": _coerce_str_list(parsed.get("resume_bullet_tips"), 4),
+        "recommended_patterns": _coerce_str_list(parsed.get("recommended_patterns"), 4),
     }

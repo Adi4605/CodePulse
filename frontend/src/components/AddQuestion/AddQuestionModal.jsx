@@ -87,12 +87,13 @@ function parsePastedQuestion(raw, selectedPlatform = 'leetcode') {
     const lines = rawCode.split('\n');
     const cleanedLines = [];
 
+    const hasClassWrapper = /(?:^|\n)\s*class\s+Solution\b/.test(rawCode);
     for (const line of lines) {
       if (line.startsWith('Example ') || line.startsWith('Constraints:')) break;
       let l = line.replace(/\bdef\s+([a-zA-Z_]\w*)\s*\(\s*self\s*,?\s*/g, 'def $1(');
       l = l.replace(/:\s*(?:List\[[^\]]+\]|int|str|float|bool|Optional\[[^\]]+\])\b/g, '');
       l = l.replace(/\s*->\s*[^:]+:/g, ':');
-      if (l.startsWith('    ')) l = l.slice(4);
+      if (hasClassWrapper && l.startsWith('    ')) l = l.slice(4);
       if (l.trim() === 'class Solution:' || l.trim() === 'class Solution(object):') continue;
       cleanedLines.push(l);
     }
@@ -277,9 +278,9 @@ export default function AddQuestionModal() {
     if (importTab === 'search') {
       runPlatformSearch(selectedPlatform, searchQuery);
     }
-    // Only trigger automatic reload on platform filter change
+    // Reload when platform filter or search tab becomes active
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedPlatform]);
+  }, [selectedPlatform, importTab]);
 
   // Duplicate check across platform + ref/title
   const existingProblem = useMemo(() => {
@@ -334,6 +335,7 @@ export default function AddQuestionModal() {
     setLoading(true);
     try {
       const payload = {
+        ...parsedData,
         platform: parsedData.platform || 'leetcode',
         platform_ref: parsedData.platform_ref || '',
         external_url: parsedData.external_url || '',
@@ -350,7 +352,6 @@ export default function AddQuestionModal() {
         function_name: parsedData.function_name || 'solution',
         solution_code: parsedData.solution_code || '',
         test_cases: parsedData.test_cases || [],
-        ...parsedData,
         lc_number: parseInt(parsedData.lc_number, 10) || 0,
       };
       await addProblem(payload);

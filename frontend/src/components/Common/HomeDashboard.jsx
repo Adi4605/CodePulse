@@ -31,7 +31,8 @@ export default function HomeDashboard() {
   const isDaysLoading = useAppStore((s) => s.isDaysLoading);
   const isSqlLoading = useAppStore((s) => s.isSqlLoading);
 
-  const isBootLoading = (isDaysLoading && days.length === 0) || (isSqlLoading && sqlPhases.length === 0);
+  const isPyLoading = isDaysLoading && days.length === 0;
+  const isSqlTrackLoading = isSqlLoading && sqlPhases.length === 0;
 
   const allProblems = days.flatMap((d) => d.problems || []);
   const allSql = sqlPhases.flatMap((p) => p.questions || []);
@@ -124,13 +125,13 @@ export default function HomeDashboard() {
                   Python DSA
                 </span>
                 <span className="font-mono font-bold text-[#f0f6fc]">
-                  {isBootLoading ? '…' : `${pySolved}/${allProblems.length}`}
+                  {isPyLoading ? '…' : `${pySolved}/${allProblems.length}`}
                 </span>
               </div>
               <div className="h-1.5 rounded-full bg-[#21262d] overflow-hidden">
                 <div
-                  className={`h-full bg-[#3fb950] rounded-full transition-all ${isBootLoading ? 'animate-pulse w-1/3' : ''}`}
-                  style={isBootLoading ? undefined : { width: `${allProblems.length ? Math.round((pySolved / allProblems.length) * 100) : 0}%` }}
+                  className={`h-full bg-[#3fb950] rounded-full transition-all ${isPyLoading ? 'animate-pulse w-1/3' : ''}`}
+                  style={isPyLoading ? undefined : { width: `${allProblems.length ? Math.round((pySolved / allProblems.length) * 100) : 0}%` }}
                 />
               </div>
             </div>
@@ -142,13 +143,13 @@ export default function HomeDashboard() {
                   SQL Mastery
                 </span>
                 <span className="font-mono font-bold text-[#f0f6fc]">
-                  {isBootLoading ? '…' : `${sqlSolved}/${allSql.length}`}
+                  {isSqlTrackLoading ? '…' : `${sqlSolved}/${allSql.length}`}
                 </span>
               </div>
               <div className="h-1.5 rounded-full bg-[#21262d] overflow-hidden">
                 <div
-                  className={`h-full bg-[#58a6ff] rounded-full transition-all ${isBootLoading ? 'animate-pulse w-1/3' : ''}`}
-                  style={isBootLoading ? undefined : { width: `${allSql.length ? Math.round((sqlSolved / allSql.length) * 100) : 0}%` }}
+                  className={`h-full bg-[#58a6ff] rounded-full transition-all ${isSqlTrackLoading ? 'animate-pulse w-1/3' : ''}`}
+                  style={isSqlTrackLoading ? undefined : { width: `${allSql.length ? Math.round((sqlSolved / allSql.length) * 100) : 0}%` }}
                 />
               </div>
             </div>
@@ -160,13 +161,15 @@ export default function HomeDashboard() {
                   Recall Retention
                 </span>
                 <span className="font-mono font-bold text-[#f0f6fc]">
-                  {retentionStats?.retention_rate ?? 100}%
+                  {user ? `${retentionStats?.retention_rate ?? 100}%` : 'Local'}
                 </span>
               </div>
               <div className="text-[11px] text-[#6e7681]">
-                {dueReviews.length > 0
-                  ? `${dueReviews.length} due for revision today`
-                  : `${retentionStats?.mastered_count || 0} mastered in spaced memory`}
+                {!user
+                  ? 'Sign in for spaced-repetition scheduling'
+                  : dueReviews.length > 0
+                    ? `${dueReviews.length} due for revision today`
+                    : `${retentionStats?.mastered_count || 0} mastered in spaced memory`}
               </div>
             </div>
           </div>

@@ -84,7 +84,7 @@ def get_retention_stats(user: dict | None = Depends(get_optional_user)):
     return db.get_retention_stats(user_id=_uid(user))
 
 
-@router.get("/anchors/{pattern_name}")
+@router.get("/anchors/{pattern_name:path}")
 def get_anchor(pattern_name: str):
     return get_anchor_for_problem(pattern_name)
 

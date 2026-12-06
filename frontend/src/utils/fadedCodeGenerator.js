@@ -7,7 +7,12 @@
  */
 
 export function generateLevel3Blank(problem) {
-  if (!problem?.solution_code) return '';
+  if (!problem) return '';
+  if (!problem.solution_code) {
+    if (!problem.function_name) return '';
+    const sampleParams = Object.keys(problem.test_cases?.[0]?.input || {}).join(', ');
+    return `def ${problem.function_name}(${sampleParams}):\n    pass\n`;
+  }
   const lines = problem.solution_code.split('\n');
   const targetDef = lines.find(l => l.trim().startsWith(`def ${problem.function_name}(`));
   if (targetDef) {
@@ -122,10 +127,20 @@ export function generateLevel1Faded(solutionCode) {
       return `${indent}______  # TODO: Update ${varName} pointer`;
     }
 
-    // Mask key state updates inside loops (e.g., max_len = max(...))
-    if (trimmed.includes('max(') || trimmed.includes('min(')) {
-      const leftPart = trimmed.split('=')[0].trim();
-      return `${indent}${leftPart} = ______  # TODO: Update ${leftPart}`;
+    // Mask key assignment updates inside loops (e.g., max_len = max(...))
+    if (
+      (trimmed.includes('max(') || trimmed.includes('min(')) &&
+      trimmed.includes('=') &&
+      !trimmed.startsWith('if ') &&
+      !trimmed.startsWith('elif ') &&
+      !trimmed.startsWith('return ') &&
+      !trimmed.startsWith('while ')
+    ) {
+      const eqIdx = trimmed.indexOf('=');
+      const leftPart = trimmed.slice(0, eqIdx).trim();
+      if (leftPart && !leftPart.includes('(')) {
+        return `${indent}${leftPart} = ______  # TODO: Update ${leftPart}`;
+      }
     }
 
     return line;

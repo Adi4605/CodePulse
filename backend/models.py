@@ -119,6 +119,7 @@ class GuestSyncPayload(BaseModel):
     python_progress: dict[str, str] = Field(default_factory=dict)
     sql_progress: dict[str, str] = Field(default_factory=dict)
     notes: dict[str, str] = Field(default_factory=dict)
+    solutions: dict[str, dict] = Field(default_factory=dict)
 
 
 class RegisterRequest(BaseModel):

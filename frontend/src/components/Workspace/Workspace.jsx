@@ -87,7 +87,7 @@ function WorkspaceInner({ selectedProblem }) {
                 isHeaderCompact ? '-translate-y-2' : 'translate-y-0'
               }`}
             >
-              <div className="flex items-start justify-between gap-4">
+              <div className="flex items-start justify-between flex-wrap gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2 mb-1.5 flex-wrap">
                     <span className="text-[11px] font-medium text-[#c9d1d9] bg-[#21262d] border border-[#30363d] px-2 py-0.5 rounded">
@@ -186,7 +186,7 @@ function WorkspaceInner({ selectedProblem }) {
               </div>
 
               {/* Navigation Tabs */}
-              <div className="flex gap-4 mt-3">
+              <div className="flex gap-4 mt-3 overflow-x-auto">
                 {TABS.map(({ id, label, icon: Icon }) => (
                   <button
                     key={id}
@@ -218,7 +218,7 @@ function WorkspaceInner({ selectedProblem }) {
           <div className="overflow-hidden min-h-0">
             <div
               style={SMOOTH_TRANSITION_STYLE}
-              className={`px-5 py-2 flex items-center justify-between gap-3 transition-transform ${
+              className={`px-3 sm:px-5 py-2 flex items-center justify-between flex-wrap gap-2 transition-transform ${
                 isHeaderCompact ? 'translate-y-0' : 'translate-y-2'
               }`}
             >

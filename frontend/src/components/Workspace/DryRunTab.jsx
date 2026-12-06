@@ -11,13 +11,42 @@ import { Play, Loader2, AlertCircle, Code, ArrowRight, Sparkles, FastForward } f
 import { generateLevel3Blank } from '../../utils/fadedCodeGenerator';
 
 const EMPTY_CASES = [];
+const VIEW_ACTIVE_LINE = new WeakMap();
+
+const traceHighlightPlugin = ViewPlugin.fromClass(
+  class {
+    constructor(view) {
+      this.decorations = this.buildDecorations(view);
+    }
+    update(update) {
+      if (update.docChanged || update.viewportChanged || update.transactions.length > 0) {
+        this.decorations = this.buildDecorations(update.view);
+      }
+    }
+    buildDecorations(view) {
+      const lineNo = VIEW_ACTIVE_LINE.get(view) || 0;
+      if (!lineNo || lineNo < 1 || lineNo > view.state.doc.lines) {
+        return Decoration.none;
+      }
+      const line = view.state.doc.line(lineNo);
+      return Decoration.set([
+        Decoration.line({
+          attributes: {
+            style: 'background-color: rgba(255, 161, 22, 0.22); border-left: 3px solid #ffa116;',
+          },
+        }).range(line.from),
+      ]);
+    }
+  },
+  { decorations: (v) => v.decorations }
+);
 
 export default function DryRunTab({ onScroll }) {
   const selectedProblem = useAppStore((s) => s.selectedProblem);
   const sandboxCode = useAppStore((s) => s.sandboxCode);
-  const setSandboxCode = useAppStore((s) => s.setSandboxCode);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const traceResult = useAppStore((s) => s.traceResult);
+  const activeTraceCaseIdx = useAppStore((s) => s.activeTraceCaseIdx);
   const isTracing = useAppStore((s) => s.isTracing);
   const currentStep = useAppStore((s) => s.currentStep);
   const setCurrentStep = useAppStore((s) => s.setCurrentStep);
@@ -33,7 +62,7 @@ export default function DryRunTab({ onScroll }) {
 
   const allCases = [...(selectedProblem?.test_cases || []), ...customCases];
 
-  const [selectedTestCase, setSelectedTestCase] = useState(0);
+  const [selectedTestCase, setSelectedTestCase] = useState(() => activeTraceCaseIdx || 0);
   const [useCustom, setUseCustom] = useState(false);
   const [customInput, setCustomInput] = useState(() =>
     selectedProblem?.test_cases?.[0]?.input ? JSON.stringify(selectedProblem.test_cases[0].input) : '{}'
@@ -48,41 +77,24 @@ export default function DryRunTab({ onScroll }) {
 
   const cmExtensions = useMemo(() => {
     const fontSize = editorPrefs?.fontSize ?? 13;
-    const exts = [python(), EditorView.theme({ '&': { fontSize: `${fontSize}px` } })];
+    const exts = [
+      python(),
+      EditorView.editable.of(false),
+      EditorView.theme({ '&': { fontSize: `${fontSize}px` } }),
+      traceHighlightPlugin,
+    ];
     if (editorPrefs?.wordWrapPython) {
       exts.push(EditorView.lineWrapping);
     }
-    if (activeTraceLine > 0) {
-      const lineHighlightPlugin = ViewPlugin.fromClass(
-        class {
-          constructor(view) {
-            this.decorations = this.buildDecorations(view);
-          }
-          update(update) {
-            if (update.docChanged || update.viewportChanged) {
-              this.decorations = this.buildDecorations(update.view);
-            }
-          }
-          buildDecorations(view) {
-            if (activeTraceLine < 1 || activeTraceLine > view.state.doc.lines) {
-              return Decoration.none;
-            }
-            const line = view.state.doc.line(activeTraceLine);
-            return Decoration.set([
-              Decoration.line({
-                attributes: {
-                  style: 'background-color: rgba(255, 161, 22, 0.22); border-left: 3px solid #ffa116;',
-                },
-              }).range(line.from),
-            ]);
-          }
-        },
-        { decorations: (v) => v.decorations }
-      );
-      exts.push(lineHighlightPlugin);
-    }
     return exts;
-  }, [editorPrefs?.fontSize, editorPrefs?.wordWrapPython, activeTraceLine]);
+  }, [editorPrefs?.fontSize, editorPrefs?.wordWrapPython]);
+
+  useEffect(() => {
+    const view = dryRunViewRef.current;
+    if (!view) return;
+    VIEW_ACTIVE_LINE.set(view, activeTraceLine);
+    view.dispatch({});
+  }, [activeTraceLine]);
 
   const jumpToLineInTrace = (lineNo) => {
     if (!steps.length || !lineNo) return;
@@ -100,9 +112,9 @@ export default function DryRunTab({ onScroll }) {
   const handleJumpNextChange = () => {
     if (!steps.length) return;
     for (let idx = currentStep + 1; idx < steps.length; idx += 1) {
-      const prevLocals = JSON.stringify(steps[idx - 1]?.locals || {});
-      const curLocals = JSON.stringify(steps[idx]?.locals || {});
-      if (prevLocals !== curLocals) {
+      const prevVars = JSON.stringify(steps[idx - 1]?.variables || {});
+      const curVars = JSON.stringify(steps[idx]?.variables || {});
+      if (prevVars !== curVars) {
         setIsPlaying(false);
         setCurrentStep(idx);
         return;
@@ -347,9 +359,12 @@ export default function DryRunTab({ onScroll }) {
               >
                 <CodeMirror
                   value={userCode}
-                  onChange={(val) => setSandboxCode(val)}
+                  editable={false}
+                  readOnly={true}
                   onCreateEditor={(view) => {
                     dryRunViewRef.current = view;
+                    VIEW_ACTIVE_LINE.set(view, activeTraceLine);
+                    view.dispatch({});
                   }}
                   extensions={cmExtensions}
                   theme={oneDark}

@@ -82,6 +82,22 @@ export default function PatternQuizModal() {
           </div>
         )}
 
+        {/* Error / Empty Fallback */}
+        {!isQuizLoading && !isFinished && !currentQ && (
+          <div className="p-10 text-center space-y-4">
+            <p className="text-xs text-red-300">
+              {useAppStore.getState().quizError || 'Could not load quiz questions right now.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => useAppStore.getState().openQuizModal()}
+              className="px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold"
+            >
+              Retry Sprint
+            </button>
+          </div>
+        )}
+
         {/* Active Quiz */}
         {!isQuizLoading && !isFinished && currentQ && (
           <div className="p-6 space-y-5">

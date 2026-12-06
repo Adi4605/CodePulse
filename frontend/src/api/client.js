@@ -28,7 +28,7 @@ export function setUnauthorizedHandler(fn) {
   _onUnauthorized = fn;
 }
 
-const api = axios.create({ baseURL: '/api', withCredentials: true });
+const api = axios.create({ baseURL: '/api', withCredentials: true, timeout: 60000 });
 
 api.interceptors.request.use((config) => {
   const token = getAuthToken();
@@ -47,9 +47,10 @@ api.interceptors.response.use(
     const isAuthAttempt =
       reqUrl.includes('/auth/login') ||
       reqUrl.includes('/auth/register') ||
-      reqUrl.includes('/auth/reset-password');
-    if (status === 401 && !isAuthAttempt && getAuthToken()) {
-      setAuthToken('');
+      reqUrl.includes('/auth/reset-password') ||
+      reqUrl.includes('/auth/me');
+    if (status === 401 && !isAuthAttempt) {
+      if (getAuthToken()) setAuthToken('');
       if (typeof _onUnauthorized === 'function') {
         _onUnauthorized();
       }

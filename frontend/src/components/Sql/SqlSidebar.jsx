@@ -45,10 +45,10 @@ export default function SqlSidebar({ onMinimize, onItemSelect }) {
       if (difficultyFilter !== 'all' && (q.difficulty || '').toLowerCase() !== difficultyFilter.toLowerCase()) return false;
       if (!lower) return true;
       return (
-        q.title.toLowerCase().includes(lower) ||
-        q.pattern.toLowerCase().includes(lower) ||
-        q.id.toLowerCase().includes(lower) ||
-        (q.functions_covered || []).some((fn) => fn.toLowerCase().includes(lower))
+        (q.title || '').toLowerCase().includes(lower) ||
+        (q.pattern || '').toLowerCase().includes(lower) ||
+        (q.id || '').toLowerCase().includes(lower) ||
+        (q.functions_covered || []).some((fn) => (fn || '').toLowerCase().includes(lower))
       );
     });
   };

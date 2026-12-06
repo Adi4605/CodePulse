@@ -79,14 +79,19 @@ def list_to_treenode(arr: list[int | None]) -> TreeNode | None:
     return root
 
 
-def treenode_to_dict(node: TreeNode | None) -> dict | None:
-    """Recursively convert a tree into a serializable dict."""
+def treenode_to_dict(node: TreeNode | None, _visited: set[int] | None = None) -> dict | None:
+    """Recursively convert a tree into a serializable dict with cycle protection."""
     if node is None:
         return None
+    visited = _visited if _visited is not None else set()
+    nid = id(node)
+    if nid in visited or len(visited) >= 2000:
+        return {"val": "<cycle>", "left": None, "right": None}
+    branch_visited = visited | {nid}
     return {
         "val": node.val,
-        "left": treenode_to_dict(node.left),
-        "right": treenode_to_dict(node.right),
+        "left": treenode_to_dict(node.left, branch_visited),
+        "right": treenode_to_dict(node.right, branch_visited),
     }
 
 
@@ -97,11 +102,15 @@ def treenode_to_list(node: TreeNode | None) -> list[int | None]:
     from collections import deque
     out: list[int | None] = []
     q: deque[TreeNode | None] = deque([node])
-    while q:
+    seen: set[int] = set()
+    while q and len(out) < 2000:
         cur = q.popleft()
         if cur is None:
             out.append(None)
+        elif id(cur) in seen:
+            out.append(None)
         else:
+            seen.add(id(cur))
             out.append(cur.val)
             q.append(cur.left)
             q.append(cur.right)
@@ -132,7 +141,7 @@ def build_graph_from_adj(adj_list: list[list[int]]) -> GraphNode | None:
         return None
     nodes = [GraphNode(i + 1) for i in range(len(adj_list))]
     for i, neighbors in enumerate(adj_list):
-        nodes[i].neighbors = [nodes[n - 1] for n in neighbors]
+        nodes[i].neighbors = [nodes[n - 1] for n in neighbors if isinstance(n, int) and 1 <= n <= len(nodes)]
     return nodes[0]
 
 
@@ -160,6 +169,15 @@ def serialize_graph(node: GraphNode | None) -> list[list[int]]:
 # Universal serializer
 # ---------------------------------------------------------------------------
 
+def _json_safe_float(val: float) -> float | str:
+    import math
+    if math.isfinite(val):
+        return val
+    if math.isnan(val):
+        return "NaN"
+    return "Infinity" if val > 0 else "-Infinity"
+
+
 def serialize_value(val: Any) -> dict:
     """
     Convert ANY Python value into a JSON-safe dict with a 'type' hint
@@ -178,7 +196,10 @@ def serialize_value(val: Any) -> dict:
         # bool must come before int (bool is subclass of int in Python)
         return {"type": "primitive", "value": val}
 
-    if isinstance(val, (int, float, str, type(None))):
+    if isinstance(val, float):
+        return {"type": "primitive", "value": _json_safe_float(val)}
+
+    if isinstance(val, (int, str, type(None))):
         return {"type": "primitive", "value": val}
 
     if isinstance(val, set):
@@ -208,12 +229,18 @@ def normalize_output(val: Any) -> Any:
         return treenode_to_list(val)
     if isinstance(val, GraphNode):
         return serialize_graph(val)
+    if isinstance(val, float):
+        return _json_safe_float(val)
     if isinstance(val, tuple):
         return [normalize_output(v) for v in val]
     if isinstance(val, list):
         return [normalize_output(v) for v in val]
     if isinstance(val, set):
-        return sorted(normalize_output(v) for v in val)
+        items = [normalize_output(v) for v in val]
+        try:
+            return sorted(items)
+        except TypeError:
+            return sorted(items, key=lambda x: (type(x).__name__, repr(x)))
     if isinstance(val, dict):
         return {k: normalize_output(v) for k, v in val.items()}
     return val

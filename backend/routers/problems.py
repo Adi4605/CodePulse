@@ -139,7 +139,7 @@ def add_problem(
         raise HTTPException(status_code=409, detail=str(pe))
 
 
-@router.get("/platforms/search")
+@router.get("/platforms/search", dependencies=[Depends(rate_limit("platform_search", 40, 60))])
 def api_search_platforms(
     platform: str = "all",
     q: str = "",
@@ -235,8 +235,8 @@ def run_code(req: RunCodeRequest):
     return {"results": results}
 
 
-@router.post("/seed")
-def seed_db(wipe: bool = Query(default=False)):
+@router.post("/seed", dependencies=[Depends(rate_limit("seed_db", 3, 60))])
+def seed_db(wipe: bool = Query(default=False), user: dict = Depends(get_required_user)):
     """Populate missing seed days/problems safely (wipe=true requires CODEPULSE_ALLOW_WIPE=1)."""
     if wipe and os.environ.get("CODEPULSE_ALLOW_WIPE") != "1":
         raise HTTPException(status_code=403, detail="Database wipe is disabled on this server.")

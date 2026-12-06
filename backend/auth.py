@@ -18,7 +18,8 @@ from fastapi import Cookie, Depends, Header, HTTPException
 
 import database as db
 
-_SECRET_FILE = Path(__file__).parent / ".secret_key"
+_ENV_DB_PATH = os.environ.get("CODEPULSE_DB_PATH", "").strip()
+_SECRET_FILE = (Path(_ENV_DB_PATH).parent / ".secret_key") if _ENV_DB_PATH else (Path(__file__).parent / ".secret_key")
 TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30  # 30 days
 AUTH_COOKIE_NAME = "cp_session"
 
@@ -33,6 +34,7 @@ def _get_secret_key() -> bytes:
             return raw.encode("utf-8")
     generated = secrets.token_hex(32)
     try:
+        _SECRET_FILE.parent.mkdir(parents=True, exist_ok=True)
         _SECRET_FILE.write_text(generated, encoding="utf-8")
     except OSError:
         pass
@@ -79,12 +81,13 @@ def _b64url_decode(s: str) -> bytes:
     return base64.urlsafe_b64decode(s + padding)
 
 
-def create_access_token(user_id: str, username: str) -> str:
+def create_access_token(user_id: str, username: str, token_version: int = 1) -> str:
     header = _b64url_encode(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode("utf-8"))
     now = int(time.time())
     payload_obj = {
         "sub": user_id,
         "username": username,
+        "tv": int(token_version),
         "iat": now,
         "exp": now + TOKEN_TTL_SECONDS,
     }
@@ -132,7 +135,16 @@ def get_optional_user(
     payload = decode_access_token(token)
     if not payload or not payload.get("sub"):
         return None
-    return db.get_user_by_id(payload["sub"])
+    user = db.get_user_by_id(payload["sub"])
+    if not user:
+        return None
+    try:
+        token_tv = int(payload.get("tv", 1))
+    except (TypeError, ValueError):
+        return None
+    if token_tv != db.get_user_token_version(user["id"]):
+        return None
+    return user
 
 
 def get_required_user(user: dict[str, Any] | None = Depends(get_optional_user)) -> dict[str, Any]:

@@ -137,7 +137,12 @@ function RevisionWorkoutInner({
   const handleInsertHint = () => {
     if (!activeHint) return;
     if (isSql) {
-      setCode(prev => `${prev.trimEnd()}\n${activeHint.text}\n`);
+      setCode((prev) => {
+        const trimmed = prev.trimEnd();
+        const hasSemi = trimmed.endsWith(';');
+        const body = hasSemi ? trimmed.slice(0, -1).trimEnd() : trimmed;
+        return `${body}\n${activeHint.text}${hasSemi ? ';' : ''}\n`;
+      });
     } else {
       const lines = code.split('\n');
       const passIdx = lines.findIndex(l => l.trim() === 'pass');
@@ -145,7 +150,7 @@ function RevisionWorkoutInner({
         lines.splice(passIdx, 1, activeHint.raw || activeHint.text);
         setCode(lines.join('\n'));
       } else {
-        setCode(prev => `${prev.trimEnd()}\n    ${activeHint.text}\n`);
+        setCode(prev => `${prev.trimEnd()}\n${activeHint.raw || `    ${activeHint.text}`}\n`);
       }
     }
     setActiveHint(null);
@@ -210,7 +215,7 @@ function RevisionWorkoutInner({
         }
       } catch (err) {
         setIsRunning(false);
-        setTestResults({ error: err.response?.data?.detail || err.message, results: [] });
+        setTestResults({ error: err?.response?.data?.detail ? (Array.isArray(err.response.data.detail) ? err.response.data.detail.map((d) => d.msg).join(', ') : String(err.response.data.detail)) : err.message, results: [] });
       }
     }
   };
@@ -370,9 +375,9 @@ function RevisionWorkoutInner({
             )}
 
             {/* Editor & Results Pane */}
-            <div className="flex-1 flex overflow-hidden">
+            <div className="flex-1 flex flex-col md:flex-row overflow-hidden">
               {/* Code Editor */}
-              <div className="flex-1 flex flex-col border-r border-gray-800 overflow-hidden">
+              <div className="flex-1 min-h-[200px] flex flex-col border-b md:border-b-0 md:border-r border-gray-800 overflow-hidden">
                 <div className="px-4 py-1.5 bg-gray-900/60 text-[11px] font-mono text-gray-400 border-b border-gray-800 flex items-center justify-between">
                   <span>{isSql ? 'query.sql' : 'solution.py'}</span>
                   <button
@@ -396,7 +401,7 @@ function RevisionWorkoutInner({
               </div>
 
               {/* Test Results / Execution Side */}
-              <div className="w-80 bg-gray-900/50 p-4 flex flex-col justify-between overflow-y-auto">
+              <div className="w-full md:w-80 max-h-60 md:max-h-none bg-gray-900/50 p-4 flex flex-col justify-between overflow-y-auto shrink-0">
                 <div className="space-y-3">
                   <span className="text-xs font-bold text-gray-400 uppercase tracking-wider block">
                     Verification

@@ -29,7 +29,7 @@ export default function ToastContainer() {
   return (
     <div
       aria-live="polite"
-      className="fixed bottom-4 right-4 z-[80] flex flex-col gap-2 max-w-sm w-full pointer-events-none"
+      className="fixed bottom-4 right-3 left-3 sm:left-auto sm:right-4 z-[80] flex flex-col gap-2 sm:w-full max-w-sm pointer-events-none"
     >
       {toasts.map((t) => {
         const cfg = STYLES[t.type] || STYLES.info;
@@ -39,7 +39,9 @@ export default function ToastContainer() {
             className={`pointer-events-auto flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg border shadow-2xl text-xs leading-relaxed ${cfg.wrap}`}
           >
             <span className="mt-0.5">{cfg.icon}</span>
-            <span className="flex-1 break-words">{t.message}</span>
+            <span className="flex-1 break-words">
+              {typeof t.message === 'string' ? t.message : JSON.stringify(t.message)}
+            </span>
             <button
               type="button"
               onClick={() => dismissToast(t.id)}

@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -23,19 +24,25 @@ BACKEND_DIR = Path(__file__).parent
 WORKER_PATH = BACKEND_DIR / "_sandbox_worker.py"
 
 
+_ALLOWED_ENV_VARS = ("PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TMP", "TEMP", "HOME", "LANG")
+
+
 def _invoke_worker(payload: dict[str, Any]) -> dict[str, Any]:
-    env = os.environ.copy()
-    existing_pp = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = f"{BACKEND_DIR}{os.pathsep}{existing_pp}" if existing_pp else str(BACKEND_DIR)
-    proc = subprocess.run(
-        [sys.executable, str(WORKER_PATH)],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        timeout=TIMEOUT_SECONDS,
-        cwd=str(BACKEND_DIR),
-        env=env,
-    )
+    # Strip all server secrets (CODEPULSE_SECRET_KEY, CODEPULSE_DEMO_API_KEY, CODEPULSE_DB_PATH, etc.)
+    env = {k: os.environ[k] for k in _ALLOWED_ENV_VARS if k in os.environ}
+    env["PYTHONPATH"] = str(BACKEND_DIR)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    with tempfile.TemporaryDirectory(prefix="cp_sandbox_") as tmp_dir:
+        proc = subprocess.run(
+            [sys.executable, "-I", str(WORKER_PATH)] if sys.platform != "win32" else [sys.executable, str(WORKER_PATH)],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT_SECONDS,
+            cwd=tmp_dir,
+            env=env,
+        )
     if proc.returncode != 0 and not proc.stdout.strip():
         raise RuntimeError(proc.stderr.strip() or f"Sandbox worker exited with code {proc.returncode}")
     return json.loads(proc.stdout)

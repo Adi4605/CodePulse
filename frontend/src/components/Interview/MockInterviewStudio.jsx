@@ -38,6 +38,7 @@ import {
   sendMockInterviewTurn,
   finishMockInterview,
 } from '../../api/client';
+import { extractApiError } from '../../utils/errorMessage';
 
 const BYOK_LOCAL_KEY = 'cp_byok_config_v1';
 const BYOK_SESSION_KEY = 'cp_byok_session_v1';
@@ -146,6 +147,7 @@ export default function MockInterviewStudio() {
   const sqlQueryCode = useAppStore((s) => s.sqlQueryCode);
   const selectedProblem = useAppStore((s) => s.selectedProblem);
   const selectedSqlQuestion = useAppStore((s) => s.selectedSqlQuestion);
+  const mode = useAppStore((s) => s.mode);
   const setMode = useAppStore((s) => s.setMode);
   const selectProblem = useAppStore((s) => s.selectProblem);
   const selectSqlQuestion = useAppStore((s) => s.selectSqlQuestion);
@@ -243,6 +245,18 @@ export default function MockInterviewStudio() {
     }
   }, []);
 
+  useEffect(() => {
+    if (!showMobileConfig) return undefined;
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setShowMobileConfig(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showMobileConfig]);
+
   const isInterviewLive = Boolean(activeInterview && !activeInterview.scorecard);
   useEffect(() => {
     if (!isInterviewLive) return undefined;
@@ -290,11 +304,23 @@ export default function MockInterviewStudio() {
         setAnswerText((prev) => `${prev}${prev && !/\s$/.test(prev) ? ' ' : ''}${chunk.trim()}`);
       }
     };
-    rec.onerror = () => setIsListening(false);
+    rec.onerror = (evt) => {
+      setIsListening(false);
+      if (evt?.error === 'not-allowed' || evt?.error === 'service-not-allowed') {
+        notify('Microphone permission was denied. Allow mic access in your browser to dictate.', 'warning');
+      } else if (evt?.error && evt.error !== 'aborted' && evt.error !== 'no-speech') {
+        notify(`Voice input error: ${evt.error}`, 'warning');
+      }
+    };
     rec.onend = () => setIsListening(false);
     recognitionRef.current = rec;
-    rec.start();
-    setIsListening(true);
+    try {
+      rec.start();
+      setIsListening(true);
+    } catch {
+      setIsListening(false);
+      notify('Could not start microphone dictation. Try again in a moment.', 'warning');
+    }
   };
 
   const handleTestKey = async () => {
@@ -323,7 +349,7 @@ export default function MockInterviewStudio() {
       notify(`Connected cleanly to ${providers[byok.provider]?.label || byok.provider}!`, 'success', 2500);
     } catch (err) {
       setKeyStatus('error');
-      notify(err.response?.data?.detail || 'API key test failed.', 'error');
+      notify(extractApiError(err, 'API key test failed.'), 'error');
     } finally {
       setTestingKey(false);
     }
@@ -333,6 +359,10 @@ export default function MockInterviewStudio() {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (file.size > 3 * 1024 * 1024) {
+      notify('File exceeds the 3 MB limit. Please upload a smaller PDF/TXT or paste text directly.', 'warning');
+      return;
+    }
     setParsingResume(true);
     try {
       if (file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf') {
@@ -349,9 +379,10 @@ export default function MockInterviewStudio() {
         const res = await parseResumeUpload({ resume_text: text, filename: file.name });
         setResume(res.data.resume);
       }
+      setEditingResumeText(false);
       notify('Resume parsed & sanitized cleanly.', 'success', 2400);
     } catch (err) {
-      notify(err.response?.data?.detail || err.message || 'Could not parse resume.', 'error');
+      notify(extractApiError(err, 'Could not parse resume.'), 'error');
     } finally {
       setParsingResume(false);
     }
@@ -366,9 +397,10 @@ export default function MockInterviewStudio() {
     try {
       const res = await parseResumeUpload({ resume_text: pastedResumeText, filename: 'Pasted Resume' });
       setResume(res.data.resume);
+      setEditingResumeText(false);
       notify('Resume parsed & PII redacted cleanly.', 'success', 2400);
     } catch (err) {
-      notify(err.response?.data?.detail || 'Resume parsing failed.', 'error');
+      notify(extractApiError(err, 'Resume parsing failed.'), 'error');
     } finally {
       setParsingResume(false);
     }
@@ -389,7 +421,7 @@ export default function MockInterviewStudio() {
       setEditingResumeText(false);
       notify('Resume text updated & saved.', 'success', 2200);
     } catch (err) {
-      notify(err.response?.data?.detail || 'Could not update resume text.', 'error');
+      notify(extractApiError(err, 'Could not update resume text.'), 'error');
     } finally {
       setParsingResume(false);
     }
@@ -453,7 +485,7 @@ export default function MockInterviewStudio() {
       const firstMsg = iv.messages?.[0]?.content;
       if (firstMsg) speakText(firstMsg);
     } catch (err) {
-      notify(err.response?.data?.detail || 'Failed to start interview.', 'error');
+      notify(extractApiError(err, 'Failed to start interview.'), 'error');
     } finally {
       setIsSending(false);
     }
@@ -461,6 +493,14 @@ export default function MockInterviewStudio() {
 
   const handleSendAnswer = async () => {
     if (!activeInterview || !answerText.trim() || isSending) return;
+    if (
+      activeInterview.scorecard ||
+      activeInterview.status === 'ready_for_scorecard' ||
+      Number(activeInterview.turn_count || 0) >= Number(activeInterview.max_turns || 6)
+    ) {
+      notify('All planned questions are answered. Click "Finish & Generate Scorecard"!', 'info');
+      return;
+    }
     if (!byok.apiKey.trim()) {
       notify('Enter your API key to continue.', 'warning');
       return;
@@ -470,6 +510,7 @@ export default function MockInterviewStudio() {
       setIsListening(false);
     }
 
+    const ownsServerSession = Boolean(user && activeInterview.user_id && activeInterview.user_id === user.id);
     setIsSending(true);
     try {
       const res = await sendMockInterviewTurn(
@@ -480,20 +521,22 @@ export default function MockInterviewStudio() {
           interview_id: activeInterview.id,
           answer: answerText.trim(),
           code_context: attachCodeOpen ? codeSnippet : '',
-          ephemeral_session: user ? undefined : activeInterview,
+          ephemeral_session: ownsServerSession ? undefined : activeInterview,
         },
         byok.apiKey.trim()
       );
       const updated = res.data.interview;
       setActiveInterview(updated);
       setAnswerText('');
+      setCodeSnippet('');
+      setAttachCodeOpen(false);
       if (user) {
         setHistoryList((prev) => [updated, ...prev.filter((x) => x.id !== updated.id)]);
       }
       const lastMsg = updated.messages?.[updated.messages.length - 1];
       if (lastMsg?.role === 'assistant') speakText(lastMsg.content);
     } catch (err) {
-      notify(err.response?.data?.detail || 'Could not send answer.', 'error');
+      notify(extractApiError(err, 'Could not send answer.'), 'error');
     } finally {
       setIsSending(false);
     }
@@ -505,6 +548,7 @@ export default function MockInterviewStudio() {
       notify('Enter your API key to generate the scorecard.', 'warning');
       return;
     }
+    const ownsServerSession = Boolean(user && activeInterview.user_id && activeInterview.user_id === user.id);
     setIsScoring(true);
     try {
       const res = await finishMockInterview(
@@ -513,7 +557,7 @@ export default function MockInterviewStudio() {
           model: byok.model.trim(),
           custom_base_url: byok.provider === 'custom' ? byok.customBaseUrl?.trim() : undefined,
           interview_id: activeInterview.id,
-          ephemeral_session: user ? undefined : activeInterview,
+          ephemeral_session: ownsServerSession ? undefined : activeInterview,
         },
         byok.apiKey.trim()
       );
@@ -524,7 +568,7 @@ export default function MockInterviewStudio() {
       }
       notify('Interview scorecard generated!', 'success', 2600);
     } catch (err) {
-      notify(err.response?.data?.detail || 'Could not generate scorecard.', 'error');
+      notify(extractApiError(err, 'Could not generate scorecard.'), 'error');
     } finally {
       setIsScoring(false);
     }
@@ -550,7 +594,10 @@ export default function MockInterviewStudio() {
   const handleAttachSandboxCode = () => {
     const activePy = sandboxCode?.trim();
     const activeSql = sqlQueryCode?.trim();
-    if (activeInterview?.matched_problem?.track === 'sql' && activeSql) {
+    const preferSql =
+      activeInterview?.matched_problem?.track === 'sql' ||
+      (!activeInterview?.matched_problem && (mode === 'sql' || (!activePy && activeSql)));
+    if (preferSql && activeSql) {
       setCodeSnippet(activeSql);
     } else if (activePy) {
       setCodeSnippet(activePy);
@@ -917,11 +964,16 @@ export default function MockInterviewStudio() {
                   <button
                     type="button"
                     onClick={async () => {
-                      await deleteInterviewHistory(item.id);
-                      setHistoryList((prev) => prev.filter((x) => x.id !== item.id));
-                      if (activeInterview?.id === item.id) setActiveInterview(null);
+                      try {
+                        await deleteInterviewHistory(item.id);
+                        setHistoryList((prev) => prev.filter((x) => x.id !== item.id));
+                        if (activeInterview?.id === item.id) setActiveInterview(null);
+                      } catch (err) {
+                        notify(extractApiError(err, 'Could not delete interview session.'), 'error');
+                      }
                     }}
                     title="Delete session"
+                    aria-label="Delete interview session"
                     className="p-1 text-[#6e7681] hover:text-[#f85149]"
                   >
                     <Trash2 size={11} />
@@ -955,7 +1007,12 @@ export default function MockInterviewStudio() {
           <div className="w-80 max-w-[88vw] h-full bg-[#0d1117] border-r border-[#30363d] flex flex-col">
             <div className="px-4 py-2.5 bg-[#161b22] border-b border-[#30363d] flex items-center justify-between">
               <span className="text-xs font-bold text-white">Resume &amp; API Key Setup</span>
-              <button type="button" onClick={() => setShowMobileConfig(false)} className="text-[#8b949e] hover:text-white">
+              <button
+                type="button"
+                aria-label="Close setup drawer"
+                onClick={() => setShowMobileConfig(false)}
+                className="text-[#8b949e] hover:text-white"
+              >
                 <X size={15} />
               </button>
             </div>
@@ -992,7 +1049,12 @@ export default function MockInterviewStudio() {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setVoiceReadAloud((v) => !v)}
+              onClick={() => {
+                if (voiceReadAloud && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                  window.speechSynthesis.cancel();
+                }
+                setVoiceReadAloud((v) => !v);
+              }}
               className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
                 voiceReadAloud
                   ? 'bg-[#238636]/20 border-[#238636]/50 text-[#3fb950]'
@@ -1007,7 +1069,20 @@ export default function MockInterviewStudio() {
             {activeInterview && (
               <button
                 type="button"
-                onClick={() => setActiveInterview(null)}
+                onClick={() => {
+                  if (isListening && recognitionRef.current) {
+                    try {
+                      recognitionRef.current.stop();
+                    } catch {
+                      // ignore
+                    }
+                    setIsListening(false);
+                  }
+                  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                    window.speechSynthesis.cancel();
+                  }
+                  setActiveInterview(null);
+                }}
                 className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#21262d] hover:bg-[#30363d] border border-[#30363d] text-xs font-semibold text-[#e6edf3]"
               >
                 <RefreshCw size={12} />
@@ -1386,79 +1461,98 @@ export default function MockInterviewStudio() {
 
             {/* Composer */}
             {!activeInterview.scorecard && (
-              <div className="p-4 bg-[#161b22] border-t border-[#30363d] space-y-2.5">
-                {attachCodeOpen && (
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px] text-[#79c0ff]">
-                      <span className="font-mono">
-                        Optional Code/SQL Snippet ({selectedProblem?.title || selectedSqlQuestion?.title || 'Custom'})
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setAttachCodeOpen(false)}
-                        className="text-[#8b949e] hover:text-white"
-                      >
-                        Hide
-                      </button>
-                    </div>
-                    <textarea
-                      rows={4}
-                      value={codeSnippet}
-                      onChange={(e) => setCodeSnippet(e.target.value)}
-                      placeholder="Paste or load your Python/SQL solution here to discuss complexity & edge cases..."
-                      className="w-full bg-[#0d1117] border border-[#30363d] rounded-lg p-2.5 text-xs font-mono text-[#e6edf3] focus:outline-none focus:border-[#58a6ff]"
-                    />
+              Number(activeInterview.turn_count || 0) >= Number(activeInterview.max_turns || 6) ||
+              activeInterview.status === 'ready_for_scorecard' ? (
+                <div className="p-4 bg-[#161b22] border-t border-[#30363d] flex items-center justify-between flex-wrap gap-3">
+                  <div className="text-xs text-[#e6edf3]">
+                    <span className="font-bold text-[#ffa116]">All {activeInterview.max_turns} questions completed!</span>{' '}
+                    Generate your hiring scorecard now to review strengths &amp; drills.
                   </div>
-                )}
-
-                <div className="flex items-end gap-2">
-                  <textarea
-                    rows={2}
-                    value={answerText}
-                    onChange={(e) => setAnswerText(e.target.value)}
-                    onKeyDown={(e) => {
-                      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                        e.preventDefault();
-                        handleSendAnswer();
-                      }
-                    }}
-                    placeholder="Type your response (or use the mic). Press Ctrl+Enter to send..."
-                    className="flex-1 bg-[#0d1117] border border-[#30363d] rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-[#6e7681] focus:outline-none focus:border-[#58a6ff] resize-none"
-                  />
-
                   <button
                     type="button"
-                    onClick={handleAttachSandboxCode}
-                    className="p-2.5 rounded-xl bg-[#21262d] hover:bg-[#30363d] border border-[#30363d] text-[#79c0ff]"
-                    title="Attach your current CodePulse Python or SQL draft"
+                    onClick={handleFinishAndScore}
+                    disabled={isScoring}
+                    className="px-4 py-2 rounded-xl bg-[#ffa116] hover:bg-[#ffb84d] disabled:opacity-50 text-[#0d1117] text-xs font-bold flex items-center gap-1.5"
                   >
-                    <Code2 size={16} />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={toggleVoiceInput}
-                    className={`p-2.5 rounded-xl border transition-colors ${
-                      isListening
-                        ? 'bg-red-600 border-red-500 text-white animate-pulse'
-                        : 'bg-[#21262d] hover:bg-[#30363d] border-[#30363d] text-[#c9d1d9]'
-                    }`}
-                    title={isListening ? 'Stop voice dictation' : 'Answer by voice (Web Speech API)'}
-                  >
-                    {isListening ? <MicOff size={16} /> : <Mic size={16} />}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleSendAnswer}
-                    disabled={isSending || !answerText.trim()}
-                    className="px-4 py-2.5 rounded-xl bg-[#238636] hover:bg-[#2ea043] disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5"
-                  >
-                    <Send size={14} />
-                    <span className="hidden sm:inline">Send</span>
+                    {isScoring ? <Loader2 size={13} className="animate-spin" /> : <Award size={13} />}
+                    {isScoring ? 'Generating Scorecard...' : 'Finish & Generate Scorecard'}
                   </button>
                 </div>
-              </div>
+              ) : (
+                <div className="p-4 bg-[#161b22] border-t border-[#30363d] space-y-2.5">
+                  {attachCodeOpen && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] text-[#79c0ff]">
+                        <span className="font-mono">
+                          Optional Code/SQL Snippet ({selectedProblem?.title || selectedSqlQuestion?.title || 'Custom'})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setAttachCodeOpen(false)}
+                          className="text-[#8b949e] hover:text-white"
+                        >
+                          Hide
+                        </button>
+                      </div>
+                      <textarea
+                        rows={4}
+                        value={codeSnippet}
+                        onChange={(e) => setCodeSnippet(e.target.value)}
+                        placeholder="Paste or load your Python/SQL solution here to discuss complexity & edge cases..."
+                        className="w-full bg-[#0d1117] border border-[#30363d] rounded-lg p-2.5 text-xs font-mono text-[#e6edf3] focus:outline-none focus:border-[#58a6ff]"
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex items-end gap-2">
+                    <textarea
+                      rows={2}
+                      value={answerText}
+                      onChange={(e) => setAnswerText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                          e.preventDefault();
+                          handleSendAnswer();
+                        }
+                      }}
+                      placeholder="Type your response (or use the mic). Press Ctrl+Enter to send..."
+                      className="flex-1 bg-[#0d1117] border border-[#30363d] rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-[#6e7681] focus:outline-none focus:border-[#58a6ff] resize-none"
+                    />
+
+                    <button
+                      type="button"
+                      onClick={handleAttachSandboxCode}
+                      className="p-2.5 rounded-xl bg-[#21262d] hover:bg-[#30363d] border border-[#30363d] text-[#79c0ff]"
+                      title="Attach your current CodePulse Python or SQL draft"
+                    >
+                      <Code2 size={16} />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={toggleVoiceInput}
+                      className={`p-2.5 rounded-xl border transition-colors ${
+                        isListening
+                          ? 'bg-red-600 border-red-500 text-white animate-pulse'
+                          : 'bg-[#21262d] hover:bg-[#30363d] border-[#30363d] text-[#c9d1d9]'
+                      }`}
+                      title={isListening ? 'Stop voice dictation' : 'Answer by voice (Web Speech API)'}
+                    >
+                      {isListening ? <MicOff size={16} /> : <Mic size={16} />}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleSendAnswer}
+                      disabled={isSending || !answerText.trim()}
+                      className="px-4 py-2.5 rounded-xl bg-[#238636] hover:bg-[#2ea043] disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5"
+                    >
+                      <Send size={14} />
+                      <span className="hidden sm:inline">Send</span>
+                    </button>
+                  </div>
+                </div>
+              )
             )}
           </>
         )}

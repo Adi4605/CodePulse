@@ -41,8 +41,6 @@ def _connect() -> sqlite3.Connection:
     SQLITE_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(SQLITE_PATH), timeout=15.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA synchronous=NORMAL;")
     return conn
 
 
@@ -58,6 +56,7 @@ def _create_tables(conn: sqlite3.Connection) -> None:
             display_name TEXT NOT NULL DEFAULT '',
             password_hash TEXT NOT NULL,
             recovery_hash TEXT NOT NULL DEFAULT '',
+            token_version INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL
         );
 
@@ -177,6 +176,8 @@ def _create_tables(conn: sqlite3.Connection) -> None:
     user_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
     if "recovery_hash" not in user_cols:
         conn.execute("ALTER TABLE users ADD COLUMN recovery_hash TEXT NOT NULL DEFAULT ''")
+    if "token_version" not in user_cols:
+        conn.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1")
 
 
 def _insert_days_and_problems(
@@ -213,6 +214,11 @@ def _insert_days_and_problems(
         status = progress_map.get(pid) or p_clean.get("status") or "not_started"
         p_clean["status"] = status
         p_owner = str(p_clean.pop("owner_id", owner_id) or owner_id)
+        try:
+            raw_lc = p_clean.get("lc_number")
+            lc_num = int(raw_lc) if raw_lc not in (None, "") else 0
+        except (TypeError, ValueError):
+            lc_num = 0
         conn.execute(
             """
             INSERT OR REPLACE INTO problems
@@ -220,16 +226,16 @@ def _insert_days_and_problems(
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                pid,
-                p_clean.get("day_id", "day1"),
-                (p_clean.get("platform") or "leetcode").lower(),
+                str(pid),
+                str(p_clean.get("day_id") or "day1"),
+                str(p_clean.get("platform") or "leetcode").lower(),
                 str(p_clean.get("platform_ref") or ""),
-                int(p_clean.get("lc_number") or 0),
-                p_clean.get("title", ""),
-                p_clean.get("difficulty", "Medium"),
-                p_clean.get("pattern", "General"),
-                p_clean.get("tier", "custom"),
-                status,
+                lc_num,
+                str(p_clean.get("title") or "Untitled Problem"),
+                str(p_clean.get("difficulty") or "Medium"),
+                str(p_clean.get("pattern") or "General"),
+                str(p_clean.get("tier") or "custom"),
+                str(status or "not_started"),
                 p_owner,
                 json.dumps(p_clean, ensure_ascii=False),
             ),
@@ -245,6 +251,8 @@ def _ensure_initialized() -> None:
             return
         conn = _connect()
         try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
             _create_tables(conn)
             cur = conn.execute("SELECT COUNT(*) FROM problems")
             existing_count = cur.fetchone()[0]
@@ -435,8 +443,10 @@ def get_user_for_login(identifier: str) -> dict[str, Any] | None:
     if not row:
         return None
     user = _serialize_user_row(row)
+    keys = row.keys()
     user["password_hash"] = row["password_hash"]
-    user["recovery_hash"] = row["recovery_hash"] if "recovery_hash" in row.keys() else ""
+    user["recovery_hash"] = row["recovery_hash"] if "recovery_hash" in keys else ""
+    user["token_version"] = int(row["token_version"]) if "token_version" in keys else 1
     return user
 
 
@@ -451,13 +461,31 @@ def get_user_by_id(user_id: str) -> dict[str, Any] | None:
     return _serialize_user_row(row) if row else None
 
 
-def update_user_password(user_id: str, new_password_hash: str) -> None:
+def get_user_token_version(user_id: str) -> int:
     _ensure_initialized()
     with _DB_LOCK:
         conn = _connect()
         try:
-            conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (new_password_hash, user_id))
+            row = conn.execute("SELECT token_version FROM users WHERE id = ?", (user_id,)).fetchone()
+        finally:
+            conn.close()
+    if not row:
+        return -1
+    return int(row["token_version"])
+
+
+def update_user_password(user_id: str, new_password_hash: str) -> int:
+    _ensure_initialized()
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            conn.execute(
+                "UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?",
+                (new_password_hash, user_id),
+            )
             conn.commit()
+            row = conn.execute("SELECT token_version FROM users WHERE id = ?", (user_id,)).fetchone()
+            return int(row["token_version"]) if row else 1
         finally:
             conn.close()
 
@@ -479,7 +507,7 @@ def consume_recovery_and_set_password(user_id: str, new_password_hash: str) -> N
         conn = _connect()
         try:
             conn.execute(
-                "UPDATE users SET password_hash = ?, recovery_hash = '' WHERE id = ?",
+                "UPDATE users SET password_hash = ?, recovery_hash = '', token_version = token_version + 1 WHERE id = ?",
                 (new_password_hash, user_id),
             )
             conn.commit()
@@ -604,6 +632,23 @@ def merge_guest_data(user_id: str, guest_payload: dict[str, Any]) -> dict[str, A
                         """,
                         (user_id, pid, text, now_iso),
                     )
+            for pid, rec in (guest_payload.get("solutions") or {}).items():
+                if isinstance(rec, dict) and str(rec.get("code") or "").strip():
+                    row_exists = conn.execute(
+                        "SELECT 1 FROM user_solutions_v2 WHERE user_id = ? AND problem_id = ?",
+                        (user_id, pid),
+                    ).fetchone()
+                    if not row_exists:
+                        sol_copy = {
+                            "problem_id": pid,
+                            "code": str(rec.get("code") or ""),
+                            "type": str(rec.get("type") or "python"),
+                            "saved_at": str(rec.get("saved_at") or now_iso),
+                        }
+                        conn.execute(
+                            "INSERT OR REPLACE INTO user_solutions_v2 (user_id, problem_id, data_json) VALUES (?, ?, ?)",
+                            (user_id, pid, json.dumps(sol_copy, ensure_ascii=False)),
+                        )
             conn.commit()
             return next_state
         finally:
@@ -764,7 +809,17 @@ def import_user_backup(user_id: str, backup: dict[str, Any]) -> dict[str, int]:
             for iv in (backup.get("mock_interviews") or [])[:100]:
                 if isinstance(iv, dict) and iv.get("id"):
                     iv_copy = dict(iv)
+                    iv_id = str(iv_copy["id"])
+                    existing_iv_owner = conn.execute(
+                        "SELECT user_id FROM mock_interviews WHERE id = ?",
+                        (iv_id,),
+                    ).fetchone()
+                    if existing_iv_owner and existing_iv_owner["user_id"] != user_id:
+                        iv_id = f"iv_{user_id[:6]}_{uuid.uuid4().hex[:8]}"
+                    iv_copy["id"] = iv_id
                     iv_copy["user_id"] = user_id
+                    created_ts = str(iv_copy.get("created_at") or now_iso)
+                    updated_ts = str(iv_copy.get("updated_at") or created_ts)
                     conn.execute(
                         """
                         INSERT OR REPLACE INTO mock_interviews
@@ -772,14 +827,14 @@ def import_user_backup(user_id: str, backup: dict[str, Any]) -> dict[str, int]:
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
-                            iv_copy["id"],
+                            iv_id,
                             user_id,
-                            iv_copy.get("target_role", "Software Engineer"),
-                            iv_copy.get("interview_type", "resume_deep_dive"),
-                            iv_copy.get("status", "completed"),
+                            str(iv_copy.get("target_role") or "Software Engineer"),
+                            str(iv_copy.get("interview_type") or "resume_deep_dive"),
+                            str(iv_copy.get("status") or "completed"),
                             json.dumps(iv_copy, ensure_ascii=False),
-                            iv_copy.get("created_at", now_iso),
-                            iv_copy.get("updated_at", now_iso),
+                            created_ts,
+                            updated_ts,
                         ),
                     )
                     counts["interviews"] += 1
@@ -932,10 +987,10 @@ def upsert_problem(problem: dict, user_id: str | None = None) -> dict:
         conn = _connect()
         try:
             existing_row = conn.execute("SELECT owner_id FROM problems WHERE id = ?", (pid,)).fetchone()
-            if existing_row is not None and user_id:
+            if existing_row is not None:
                 if existing_row["owner_id"] == "":
                     raise PermissionError("Built-in curriculum problems cannot be overwritten.")
-                if existing_row["owner_id"] != user_id:
+                if existing_row["owner_id"] != owner:
                     raise PermissionError("Cannot modify another user's custom problem.")
             exists = existing_row is not None
             _insert_days_and_problems(conn, [], [p_clean], {pid: p_clean.get("status", "not_started")}, owner_id=owner)
@@ -1014,6 +1069,8 @@ def initialize_db(days_data: list[dict], wipe: bool = False) -> dict[str, int]:
     with _DB_LOCK:
         conn = _connect()
         try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
             _create_tables(conn)
             if wipe:
                 conn.execute("DELETE FROM days")
@@ -1252,10 +1309,10 @@ def get_retention_due_problems(user_id: str | None = None) -> list[dict]:
 
 def get_retention_stats(user_id: str | None = None) -> dict:
     retention_map = get_retention_records(user_id=user_id)
-    now_iso = datetime.now(timezone.utc).isoformat()
+    due_items = get_retention_due_problems(user_id=user_id)
 
     total_reviewed = len(retention_map)
-    due_count = sum(1 for r in retention_map.values() if r.get("next_review_date", "") <= now_iso)
+    due_count = len(due_items)
     mastered_count = sum(1 for r in retention_map.values() if r.get("mastery_level", 0) >= 4)
     recent_scores = [r.get("recall_score") for r in retention_map.values()]
     high_recalls = sum(1 for s in recent_scores if s in ("instant", "hesitant"))
@@ -1503,6 +1560,12 @@ def save_mock_interview(user_id: str, interview: dict[str, Any]) -> dict[str, An
     with _DB_LOCK:
         conn = _connect()
         try:
+            existing_iv = conn.execute(
+                "SELECT user_id FROM mock_interviews WHERE id = ?",
+                (str(record["id"]),),
+            ).fetchone()
+            if existing_iv is not None and existing_iv["user_id"] != user_id:
+                raise PermissionError("Cannot overwrite another user's mock interview session.")
             conn.execute(
                 """
                 INSERT OR REPLACE INTO mock_interviews
@@ -1510,14 +1573,14 @@ def save_mock_interview(user_id: str, interview: dict[str, Any]) -> dict[str, An
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    record["id"],
+                    str(record["id"]),
                     user_id,
-                    record.get("target_role", "Software Engineer"),
-                    record.get("interview_type", "resume_deep_dive"),
-                    record.get("status", "active"),
+                    str(record.get("target_role") or "Software Engineer"),
+                    str(record.get("interview_type") or "resume_deep_dive"),
+                    str(record.get("status") or "active"),
                     json.dumps(record, ensure_ascii=False),
-                    record["created_at"],
-                    record["updated_at"],
+                    str(record.get("created_at") or now_iso),
+                    str(record.get("updated_at") or now_iso),
                 ),
             )
             conn.commit()
